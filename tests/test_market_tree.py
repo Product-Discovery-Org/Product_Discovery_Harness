@@ -1,0 +1,142 @@
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from evidence import Invalid
+from fixture_data import card
+from market_tree import market_tree
+from test_focus import FocusFixture
+
+
+class MarketTreeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        self.manifest = {"market": "Fixture niche", "branches": [
+            {"run": "first", "name": "First branch"}, {"run": "second", "name": "Second branch"}
+        ]}
+
+    def write_run(self, run_id, fixture):
+        (self.state / f"{run_id}.json").write_text(json.dumps({**fixture.journal, "id": run_id}))
+
+    def tree(self):
+        return market_tree(self.manifest, self.state, lambda path: json.loads(path.read_text()))
+
+    def test_starts_next_sibling_and_retains_held_followup(self):
+        first = FocusFixture().begin().source_setup()
+        first.add("reserve_web", count=3, phase="customer", purpose="Fixture")
+        first.gap()
+        first.close()
+        self.write_run("first", first)
+        result = self.tree()
+        self.assertEqual("start_branch", result["next"]["task"])
+        self.assertEqual("second", result["next"]["run"])
+        self.assertEqual(3, result["web_calls"])
+        self.assertEqual(["recent-problem"], result["branches"][0]["resume_options"])
+        self.assertEqual([], result["shortlisted_runs"])
+
+    def test_running_branch_is_continued_before_opening_more(self):
+        self.write_run("second", FocusFixture().begin())
+        self.assertEqual("continue_branch", self.tree()["next"]["task"])
+        self.assertEqual("second", self.tree()["next"]["run"])
+
+    def test_held_branches_report_research_and_scoped_experiment_actions(self):
+        research = FocusFixture().begin().source_setup()
+        research.gap(method="Review independent public records.")
+        research.close()
+        self.write_run("first", research)
+
+        pilot = FocusFixture().begin().source_setup()
+        pilot.gap(key="separate-question", kind="competition")
+        test = card(metric_kind="problem_behavior", feature_ids=[], contact_required=True, cost_krw=1000)
+        locked = pilot.event("lock_test", test_id="pilot", scope="evidence_only", card=test)
+        pilot.gap(key="pilot-gap", test_id="pilot")
+        pilot.close()
+        pilot.approve("experiment_execution", "pilot")
+        self.write_run("second", pilot)
+
+        result = self.tree()
+        self.assertEqual("review_blockers", result["next"]["task"])
+        self.assertEqual([], result["shortlisted_runs"])
+        research_step, = result["branches"][0]["followups"]
+        self.assertEqual("resume_focus", research_step["task"])
+        self.assertEqual("Review independent public records.", research_step["method"])
+        separate, step = result["branches"][1]["followups"]
+        self.assertEqual("resume_focus", separate["task"])
+        self.assertEqual("request_approval", step["task"])
+        self.assertEqual("pilot", step["test_id"])
+        self.assertEqual(["customer_contact", "paid_experiment"], step["missing_approvals"])
+
+        pilot.approve("customer_contact", "pilot")
+        pilot.approve("paid_experiment", "pilot")
+        self.write_run("second", pilot)
+        self.assertEqual("start_test", self.tree()["branches"][1]["followups"][1]["task"])
+        criteria = locked.candidates["fixture"]["tests"]["pilot"]["digest"]
+        pilot.event("start_test", test_id="pilot", criteria_digest=criteria)
+        self.write_run("second", pilot)
+        self.assertEqual("await_result", self.tree()["branches"][1]["followups"][1]["task"])
+
+        pilot.event("result", test_id="pilot", criteria_digest=criteria, sample_n=0,
+                    metric_value=0, valid=False, raw_locator="Fixture notes",
+                    rationale="No valid observations", evidence_ids=[])
+        self.write_run("second", pilot)
+        result = self.tree()
+        step = result["branches"][1]["followups"][1]
+        self.assertEqual(("review_result", "HOLD"), (step["task"], step["outcome"]))
+        self.assertEqual([], result["shortlisted_runs"])
+
+    def test_session_cap_does_not_hide_a_linked_experiment(self):
+        held = FocusFixture(sessions=1).begin().source_setup()
+        held.gap(key="unlinked")
+        test = card(metric_kind="problem_behavior", feature_ids=[])
+        held.event("lock_test", test_id="pilot", scope="evidence_only", card=test)
+        held.gap(key="pilot-gap", test_id="pilot")
+        held.close()
+        self.write_run("first", held)
+
+        result = self.tree()["branches"][0]
+        self.assertEqual([], result["resume_options"])
+        step, = result["followups"]
+        self.assertFalse(step["can_resume"])
+        self.assertEqual("request_approval", step["task"])
+        self.assertEqual(["experiment_execution"], step["missing_approvals"])
+
+    def test_review_starts_only_after_a_real_shortlist(self):
+        first = FocusFixture().begin().source_setup()
+        first.assessment()
+        first.mine()
+        first.evaluate()
+        first.audit()
+        self.write_run("first", first)
+        self.assertEqual("continue_branch", self.tree()["next"]["task"])
+        first.add("finish", reason="shortlist_cap")
+        self.write_run("first", first)
+        result = self.tree()
+        self.assertEqual("review_shortlist", result["next"]["task"])
+        self.assertEqual(["first"], result["shortlisted_runs"])
+
+    def test_all_planned_branches_can_end_with_zero_recommendations(self):
+        first = FocusFixture().begin()
+        first.event("disposition", outcome="PARKED", code="out_of_scope", reason="Fixture boundary",
+                    evidence_ids=[])
+        first.add("finish", reason="round_budget")
+        for run_id in ("first", "second"):
+            self.write_run(run_id, first)
+        result = self.tree()
+        self.assertEqual("branches_exhausted", result["next"]["task"])
+        self.assertFalse(result["shortlisted_runs"])
+
+    def test_different_market_and_duplicate_run_are_rejected(self):
+        first = FocusFixture().begin()
+        first.journal["focus"]["market"] = "A different market"
+        self.write_run("first", first)
+        with self.assertRaisesRegex(Invalid, "must be a focus run in this market"):
+            self.tree()
+        self.manifest["market"] = "A different market"
+        self.manifest["branches"][1]["run"] = "first"
+        with self.assertRaisesRegex(Invalid, "unique run ID"):
+            self.tree()

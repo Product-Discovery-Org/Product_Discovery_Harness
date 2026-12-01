@@ -1,0 +1,9 @@
+{
+  "max_sessions": 3,
+  "web_by_phase": {
+    "landscape": 12,
+    "competition": 18,
+    "customer": 36,
+    "followup": 16
+  }
+}

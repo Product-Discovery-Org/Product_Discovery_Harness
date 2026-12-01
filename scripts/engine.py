@@ -9,6 +9,9 @@ from evidence import (Invalid, digest, evidence_origins, identifier, known, new_
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = json.loads((ROOT / "config/policy.json").read_text())
 CONFIG = json.loads((ROOT / "config/discovery.json").read_text())
+FOCUS_CONFIG = json.loads((ROOT / "config/focus.json").read_text())
+FOCUS_PHASES = {"landscape", "competition", "customer", "followup"}
+BASE_CRITICAL_CHANNELS = {"web", "manual"}
 REPORT_FIELDS = POLICY["report_fields"]
 PRESETS = json.loads((ROOT / "research/competition-presets.json").read_text())
 
@@ -23,6 +26,11 @@ TERMINAL = {"SHORTLIST_READY", "HOLD", "PARKED", "STOP", "BUILD_READY"}
 APPROVALS = {"market_selection", "product_selection", "brief_approval", "customer_contact",
              "experiment_execution", "paid_experiment", "development", "deployment"}
 BLOCKING_DISPOSITIONS = {"HOLD", "PARKED", "STOP"}
+TEST_APPROVAL_ERRORS = {
+    "experiment_execution": "Explicit experiment approval required",
+    "customer_contact": "Separate customer contact approval required",
+    "paid_experiment": "Separate paid experiment approval required",
+}
 
 
 def stamp(value):
@@ -78,11 +86,27 @@ def checks(items, keys, ledger):
 
 class Run:
     def __init__(self, data):
-        require(data["schema"] == "1.1" and identifier(data["id"]), "Invalid run metadata")
-        require(data["mode"] in {"auto", "manual"}, "Mode must be auto or manual")
-        validate_config(data["budget"])
+        require(identifier(data["id"]), "Invalid run ID")
         self.mode = data["mode"]
+        require((data["schema"], self.mode) in {("1.1", "auto"), ("1.1", "manual"), ("1.2", "focus")},
+                "Invalid schema or run mode")
+        validate_config(data["budget"])
         self.budget = data["budget"]
+        self.focus = data["focus"] if self.mode == "focus" else None
+        self.focus_sessions = []
+        if self.focus:
+            require(known(self.focus["market"]), "Focus mode requires a market")
+            limits = self.focus["web_by_phase"]
+            require(set(limits) == FOCUS_PHASES and all(type(n) is int and n > 0 for n in limits.values()) and
+                    sum(limits.values()) == self.budget["max_web_calls"],
+                    "Focus phase budgets must add up to the session web budget")
+            require(type(self.focus["max_sessions"]) is int and self.focus["max_sessions"] > 0,
+                    "Focus mode requires a positive session cap")
+            require(all(self.budget[key] == 1 for key in ("max_rounds", "max_candidates",
+                        "min_candidates_per_round", "max_candidates_per_round", "max_shortlist")),
+                    "Focus mode permits one candidate and one shortlist entry")
+        self.web_by_phase = dict.fromkeys(FOCUS_PHASES, 0)
+        self.session_web_calls = 0
         self.start = stamp(data["created_at"])
         self.now = self.start
         self.candidates = {}
@@ -99,10 +123,13 @@ class Run:
     def shortlist(self):
         return [c for c in self.candidates.values() if c["status"] in {"SHORTLIST_READY", "BUILD_READY"}]
 
+    def has_focus_session_slot(self):
+        return len(self.focus_sessions) + 1 < self.focus["max_sessions"]
+
     def budget_stop(self, now):
         if self.event_count >= self.budget["max_events"]:
             return "event_budget"
-        if self.web_calls >= self.budget["max_web_calls"]:
+        if self.session_web_calls >= self.budget["max_web_calls"]:
             return "web_budget"
         if now >= self.start + timedelta(minutes=self.budget["max_elapsed_minutes"]):
             return "time_budget"
@@ -115,8 +142,9 @@ class Run:
         require(now >= self.now, "Event times must be chronological")
         self.now = now
         if self.finished:
-            require(kind in POST_DISCOVERY, "Discovery is closed")
-        elif kind not in {"finish", "failure"}:
+            require(kind in POST_DISCOVERY or (self.focus and kind in {"focus_gap", "resume_focus"}),
+                    "Discovery is closed")
+        elif kind not in {"finish", "failure", "focus_gap"}:
             require(len(self.shortlist()) < self.budget["max_shortlist"] or
                     (self.mode == "manual" and kind in POST_DISCOVERY), "Finish at the shortlist cap")
             require(self.event_count < self.budget["max_events"], "Event budget exhausted")
@@ -138,6 +166,8 @@ class Run:
         require(len(self.shortlist()) < self.budget["max_shortlist"], "Shortlist cap reached")
         require(self.rounds < self.budget["max_rounds"], "Round budget exhausted")
         rows = e["candidates"]
+        if self.focus:
+            require(isinstance(rows, list) and len(rows) == 1, "Focus mode requires one market candidate")
         lower = self.budget["min_candidates_per_round"] if self.mode == "auto" else 1
         require(isinstance(rows, list) and len(rows) <= self.budget["max_candidates_per_round"] and
                 len(self.candidates) + len(rows) <= self.budget["max_candidates"], "Candidate budget exceeded")
@@ -167,9 +197,16 @@ class Run:
     def reserve_web(self, e):
         count = e["count"]
         require(len(self.shortlist()) < self.budget["max_shortlist"], "Shortlist cap reached")
-        require(type(count) is int and count > 0 and self.web_calls + count <= self.budget["max_web_calls"],
+        require(type(count) is int and count > 0 and self.session_web_calls + count <= self.budget["max_web_calls"],
                 "Web budget exceeded")
         require(known(e["purpose"]), "Reservation requires purpose")
+        if self.focus:
+            phase = e.get("phase")
+            require(isinstance(phase, str) and phase in FOCUS_PHASES, "Specify a focus web phase")
+            require(self.web_by_phase[phase] + count <= self.focus["web_by_phase"][phase],
+                    f"Focus phase budget exceeded: {phase}")
+            self.web_by_phase[phase] += count
+        self.session_web_calls += count
         self.web_calls += count
 
     def assumption(self, c, e):
@@ -196,12 +233,16 @@ class Run:
         for row in e["rows"]:
             require(all(key in c["ledger"] and key != row["id"] for key in row["counter_evidence_ids"]),
                     "Unknown or self-linked counter-evidence ID")
+        if (self.focus and c["status"] == "ACTIVE" and c["stage"] == "AUDIT" and
+                evidence_origins(c["ledger"]) != c["review_sources"]):
+            self.route_focus(c)
 
     def invalidate(self, c, e):
         key = e["id"]
         require(key in c["ledger"] and known(e["reason"]), "Invalidation requires an evidence ID and reason")
         c["ledger"][key]["invalidated"] = True
-        if c["stage"] in {"MINE", "EVALUATE", "AUDIT", "PLAN", "VALIDATE", "DECIDE", "COMPLETE"}:
+        if (c["stage"] in {"MINE", "EVALUATE", "AUDIT", "PLAN", "VALIDATE", "DECIDE", "COMPLETE"} or
+                (self.focus and c["gates"]["G2"] == "PASS")):
             c["status"] = "HOLD"
             c["gates"] = {gate: "HOLD" for gate in c["gates"]}
             c["reason"] = e["reason"]
@@ -209,9 +250,18 @@ class Run:
         self.record(c, e)
 
     def competition(self, c, e):
-        self.stage(c, "COMPETITION")
+        if self.focus:
+            require(c["status"] == "ACTIVE" and c["stage"] in {"COMPETITION", "MINE", "EVALUATE"},
+                    "Focus competition updates are allowed before evaluation")
+        else:
+            self.stage(c, "COMPETITION")
         channels = e["channels"]
-        require(set(channels) == set(POLICY["domestic_channels"]), "Complete the eight domestic channel searches")
+        all_channels = set(POLICY["domestic_channels"])
+        if self.focus:
+            require(set(channels) <= all_channels, "Unknown domestic competition channel")
+            channels = {**c.get("competition", {}).get("channels", {}), **channels}
+        else:
+            require(set(channels) == all_channels, "Complete the eight domestic channel searches")
         for item in channels.values():
             require(known(item.get("query")) and known(item.get("finding")) and
                     item["outcome"] in {"found", "no_match", "inaccessible"}, "Invalid channel result")
@@ -232,15 +282,38 @@ class Run:
                 names.add(normalized(item["name"]))
                 usable_rows(c["ledger"], item["evidence_ids"])
         require(e["domestic"] or known(e.get("no_domestic_reason")), "Explain missing domestic alternatives")
-        c["competition"] = {key: e[key] for key in ("channels", "domestic", "foreign")}
+        c["competition"] = {"channels": channels, "domestic": e["domestic"], "foreign": e["foreign"]}
+        if self.focus:
+            critical = e["critical_channels"]
+            require(isinstance(critical, list) and BASE_CRITICAL_CHANNELS <= set(critical) <= all_channels,
+                    "Critical channels must include web and manual, with any market-specific channels")
+            require(set(c.get("critical_channels", [])) <= set(critical),
+                    "Previously critical channels cannot be downgraded")
+            unknowns = e["critical_unknowns"]
+            require(isinstance(unknowns, list) and all(known(item) for item in unknowns),
+                    "Record unresolved material competitor questions")
+            missing = sorted(key for key in critical if key not in channels or
+                             channels[key]["outcome"] == "inaccessible")
+            c.update({"critical_channels": sorted(set(critical)), "critical_unknowns": unknowns,
+                      "missing_critical_channels": missing,
+                      "unchecked_competition_channels": sorted(all_channels - set(channels))})
+            complete = e["domestic"] and not missing and not unknowns and all(
+                item["coverage"] != "unknown" for item in e["domestic"])
+            c["gates"]["G1"] = "PASS" if complete else "HOLD"
+            self.route_focus(c)
+            return
         if e["domestic"] and all(item["outcome"] != "inaccessible" for item in channels.values()):
             if self.mode == "auto" or self.has_approval(c, "market_selection"):
                 c["gates"]["G1"] = "PASS"
         c["stage"] = "MINE"
 
     def mine(self, c, e):
-        self.stage(c, "MINE")
-        require(c["gates"]["G1"] == "PASS", "G1 HOLD blocks mining")
+        if self.focus:
+            require(c["status"] == "ACTIVE" and c["stage"] in {"COMPETITION", "MINE", "EVALUATE"},
+                    "Focus mining is allowed before evaluation")
+        else:
+            self.stage(c, "MINE")
+            require(c["gates"]["G1"] == "PASS", "G1 HOLD blocks mining")
         require(known(e["problem"]) and known(e["actual_workaround"]), "Record problem and actual workaround")
         hypothesis = e["hypothesis_id"]
         require(hypothesis in c["assumptions"], "Unknown problem hypothesis")
@@ -249,20 +322,32 @@ class Run:
         require(all(row["kind"] in {"observed_workaround", "public_experience", "customer_interview"} and
                     row["current_status"] == "current" and hypothesis in row["hypothesis_ids"] and
                     known(row["segment"]) and normalized(row["segment"]) == normalized(c["segment"]) and
-                    row["observed_at"] for row in rows), "Workaround needs current observed customer behavior")
+                    (row["observed_at"] or row.get("observed_month")) for row in rows),
+                "Workaround needs current observed customer behavior")
         c["mining"] = {key: e[key] for key in
                        ("problem", "hypothesis_id", "problem_ids", "actual_workaround", "workaround_ids")}
         c["gates"]["G2"] = "PASS"
-        c["stage"] = "EVALUATE"
+        if self.focus:
+            self.route_focus(c)
+        else:
+            c["stage"] = "EVALUATE"
+
+    def route_focus(self, c):
+        if c["gates"]["G1"] != "PASS":
+            c["stage"] = "COMPETITION"
+        elif c["gates"]["G2"] != "PASS":
+            c["stage"] = "MINE"
+        else:
+            c["stage"] = "EVALUATE"
 
     def evaluate(self, c, e):
         self.stage(c, "EVALUATE")
         require(c["gates"]["G2"] == "PASS", "G2 HOLD blocks evaluation")
+        require(c["gates"]["G1"] == "PASS", "G1 HOLD blocks evaluation")
         sources = evidence_origins(c["ledger"])
         fingerprint = digest(sorted(sources))
         if c["reviews"]:
-            require(fingerprint != c["fingerprint"] and new_origins(c["ledger"], c["review_sources"],
-                                                                   c["review_groups"]),
+            require(fingerprint != c["fingerprint"] and self.review_new_origins(c),
                     "Repeated evaluation needs a new independent external origin")
         c["score"] = scorecard(e["scores"], c["ledger"])
         c["hard_pass"] = checks(e["hard_gates"], POLICY["hard_gates"], c["ledger"])
@@ -277,6 +362,15 @@ class Run:
                   "reviews": c["reviews"] + 1, "stage": "AUDIT"})
         if c["hard_pass"] and self.has_approval(c, "product_selection"):
             c["gates"]["G3"] = "PASS"
+
+    def review_new_origins(self, c):
+        ledger = c["ledger"]
+        if self.focus and c.get("active_focus_gap"):
+            gap = c["focus_gaps"][c["active_focus_gap"]]
+            ledger = {key: row for key, row in ledger.items() if gap["hypothesis_id"] in row["hypothesis_ids"]}
+            if gap["kind"] == "customer":
+                ledger = {key: row for key, row in ledger.items() if row["level"] >= 2}
+        return new_origins(ledger, c["review_sources"], c["review_groups"])
 
     def audit(self, c, e):
         self.stage(c, "AUDIT")
@@ -329,6 +423,8 @@ class Run:
             require(e["code"] in {"fatal_constraint", "domestic_task_solved", "valid_falsification"},
                     "STOP requires a strong decision basis")
             if e["code"] == "domestic_task_solved":
+                if self.focus:
+                    require(c["gates"]["G1"] == "PASS", "Resolve material competitor gaps before a focus STOP")
                 domestic = c.get("competition", {}).get("domestic", [])
                 require(any(item["coverage"] == "full" and set(item["evidence_ids"]) &
                             set(e["evidence_ids"]) for item in domestic),
@@ -344,6 +440,7 @@ class Run:
         c["held_groups"] = {normalized(row["independent_group"]) for row in c["ledger"].values() if usable(row)}
 
     def reinforce(self, c, e):
+        require(not self.focus, "Record a focus gap and review before continuing focused exploration")
         require(not self.finished and c["status"] == "HOLD" and c["held_sources"] is not None and
                 c["reinforcements"] < self.budget["max_reinforcements_per_candidate"],
                 "Only one targeted reinforcement for a held candidate")
@@ -354,6 +451,7 @@ class Run:
         c["reinforcement"] = {"gap": e["gap"], "target": e["target"]}
 
     def reopen(self, c, e):
+        require(not self.focus, "Use resume-focus to continue a concluded focus session")
         require(not self.finished and c["status"] in {"HOLD", "PARKED", "STOP"} and
                 c["round"] == self.rounds and len(self.shortlist()) < self.budget["max_shortlist"],
                 "Only a set-aside candidate in the current round can re-enter")
@@ -378,9 +476,12 @@ class Run:
         active = [c for c in self.candidates.values() if c["status"] == "ACTIVE"]
         if reason == "shortlist_cap":
             require(len(self.shortlist()) == self.budget["max_shortlist"], "Shortlist cap not met")
+        elif reason == "focus_review":
+            require(self.focus and any(c.get("focus_gaps") for c in self.candidates.values()),
+                    "Focus review requires a recorded follow-up question")
         elif reason in {"event_budget", "web_budget", "time_budget"}:
             require(reason == budget_reason or
-                    (reason == "web_budget" and self.web_calls == self.budget["max_web_calls"]),
+                    (reason == "web_budget" and self.session_web_calls == self.budget["max_web_calls"]),
                     "Declared budget still available")
         elif reason == "round_budget":
             require(not active and (self.rounds == self.budget["max_rounds"] or
@@ -393,6 +494,47 @@ class Run:
             c.update({"status": "HOLD", "reason": f"Discovery finished: {reason}"})
             self.record(c, {**e, "outcome": "HOLD"})
         self.finished = {"at": e["at"], "reason": reason, "count": len(self.shortlist())}
+
+    def focus_gap(self, c, e):
+        require(self.focus and c["status"] in {"ACTIVE", "HOLD"}, "Follow-up applies to a live or held focus")
+        require(identifier(e["id"]) and e["hypothesis_id"] in c["assumptions"], "Use a gap ID and known hypothesis")
+        require(e["kind"] in {"competition", "customer", "counterevidence", "access"}, "Unknown evidence gap")
+        require(all(known(e.get(field)) for field in ("question", "method", "advance_if", "hold_if")),
+                "Record a question, method and criteria for both outcomes")
+        require(normalized(e["advance_if"]) != normalized(e["hold_if"]), "Use distinct decision criteria")
+        usable_rows(c["ledger"], e["evidence_ids"], allow_empty=True)
+        test_id = e.get("test_id")
+        if test_id is not None:
+            test = c["tests"].get(test_id)
+            require(test and test["scope"] == "evidence_only" and
+                    e["hypothesis_id"] in test["card"]["hypothesis_ids"],
+                    "Link an evidence-only test for this hypothesis")
+        gaps = c.setdefault("focus_gaps", {})
+        require(e["id"] not in gaps, "Focus gap ID already used")
+        gaps[e["id"]] = e
+        self.record(c, e)
+
+    def resume_focus(self, e):
+        require(self.focus and self.finished and self.finished["count"] == 0 and not self.shortlist() and
+                self.has_focus_session_slot(),
+                "Only a held focus can resume within its session cap")
+        candidate = next(iter(self.candidates.values()), None)
+        require(candidate and candidate["status"] == "HOLD", "Only a held focus candidate can resume")
+        gap_id = e["gap_id"]
+        require(gap_id in candidate.get("focus_gaps", {}) and known(e["reason"]),
+                "Resume requires a recorded follow-up and reason")
+        require(all(session["gap_id"] != gap_id for session in self.focus_sessions),
+                "This follow-up already received a focus session")
+        self.focus_sessions.append({**self.finished, "session_web_calls": self.session_web_calls,
+                                    "web_by_phase": dict(self.web_by_phase), "gap_id": gap_id})
+        self.finished = None
+        self.start = self.now
+        self.session_web_calls = 0
+        self.web_by_phase = dict.fromkeys(FOCUS_PHASES, 0)
+        self.event_count = 0
+        candidate.update({"status": "ACTIVE", "reason": None, "active_focus_gap": gap_id})
+        self.route_focus(candidate)
+        self.record(candidate, e)
 
     def has_approval(self, c, action, scope=None):
         return any(item["action"] == action and (scope is None or item["scope"] == scope)
@@ -485,18 +627,25 @@ class Run:
             c["gates"]["G5"] = "PASS"
         self.record(c, {**e, "criteria_digest": digest(card)})
 
+    def missing_test_approvals(self, c, test_id):
+        card = c["tests"][test_id]["card"]
+        required = ["experiment_execution"]
+        if card["contact_required"]:
+            required.append("customer_contact")
+        if card["cost_krw"]:
+            required.append("paid_experiment")
+        return [action for action in required if not self.has_approval(c, action, test_id)]
+
     def start_test(self, c, e):
-        test = c["tests"][e["test_id"]]
-        scope = e["test_id"]
+        test_id = e["test_id"]
+        test = c["tests"][test_id]
         require("started_at" not in test and stamp(e["at"]) > stamp(test["locked_at"]) and
                 e["criteria_digest"] == test["digest"], "Test must start after the recorded criteria lock")
         require(test["scope"] == "evidence_only" or (c["gates"]["G4"] == "PASS" and c["gates"]["G5"] == "PASS"),
                 "Product test gates are no longer valid")
-        require(self.has_approval(c, "experiment_execution", scope), "Explicit experiment approval required")
-        if test["card"]["contact_required"]:
-            require(self.has_approval(c, "customer_contact", scope), "Separate customer contact approval required")
-        if test["card"]["cost_krw"]:
-            require(self.has_approval(c, "paid_experiment", scope), "Separate paid experiment approval required")
+        missing = self.missing_test_approvals(c, test_id)
+        if missing:
+            raise Invalid(TEST_APPROVAL_ERRORS[missing[0]])
         test["started_at"] = e["at"]
         self.record(c, e)
 
@@ -585,7 +734,15 @@ class Run:
 
     def next(self, now):
         if self.finished:
-            return {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished}
+            result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished}
+            if self.focus:
+                candidate = next(iter(self.candidates.values()), None)
+                result["followups"] = list(candidate.get("focus_gaps", {}).values()) if candidate else []
+                used = {session["gap_id"] for session in self.focus_sessions}
+                result["resume_options"] = [gap["id"] for gap in result["followups"] if gap["id"] not in used
+                                            and self.finished["count"] == 0 and candidate["status"] == "HOLD" and
+                                            self.has_focus_session_slot()]
+            return result
         if len(self.shortlist()) == self.budget["max_shortlist"]:
             return {"task": "finish", "reason": "shortlist_cap"}
         stop = self.budget_stop(now)
@@ -596,13 +753,28 @@ class Run:
                 c["status"] == "HOLD" and c["reinforcements"] < self.budget["max_reinforcements_per_candidate"]]
         if active:
             c = active[0]
+            if self.focus:
+                return self.focus_next(c, stop)
             task = c["stage"].lower()
-            if self.mode == "manual" and task == "mine" and c["gates"]["G1"] == "HOLD" and not self.has_approval(c, "market_selection"):
-                task = "market_selection"
+            if task == "mine" and c["gates"]["G1"] == "HOLD":
+                competition = c.get("competition", {})
+                channels = competition.get("channels", {})
+                market_selectable = competition.get("domestic") and all(
+                    item["outcome"] != "inaccessible" for item in channels.values())
+                if self.mode == "manual" and market_selectable and not self.has_approval(c, "market_selection"):
+                    task = "market_selection"
+                else:
+                    task = "competition_gap"
             result = {"task": task, "candidate": c["id"], "reinforcement_options": held,
-                      "web_calls_remaining": self.budget["max_web_calls"] - self.web_calls}
+                      "web_calls_remaining": self.budget["max_web_calls"] - self.session_web_calls}
             if task == "competition":
                 result["initial_queries"] = competition_queries(c["name"]) or competition_queries(c["key"])
+            elif task == "competition_gap":
+                result["competition_gaps"] = {
+                    "inaccessible_channels": sorted(key for key, item in channels.items()
+                                                    if item["outcome"] == "inaccessible"),
+                    "domestic_alternatives_missing": not competition.get("domestic"),
+                }
             return result
         if stop == "web_budget":
             return {"task": "finish", "reason": stop}
@@ -610,13 +782,49 @@ class Run:
             return {"task": "finish", "reason": "inventory_exhausted", "reinforcement_options": held}
         if self.rounds == self.budget["max_rounds"] or len(self.candidates) == self.budget["max_candidates"]:
             return {"task": "finish", "reason": "round_budget", "reinforcement_options": held}
+        if self.focus:
+            return {"task": "scan", "market": self.focus["market"], "candidate_slots": 1}
         return {"task": "scan", "round": self.rounds + 1,
                 "candidate_slots": min(self.budget["max_candidates_per_round"],
                                        self.budget["max_candidates"] - len(self.candidates)),
                 "reinforcement_options": held}
 
+    def focus_next(self, c, stop):
+        result = {"candidate": c["id"], "market": self.focus["market"],
+                  "session": len(self.focus_sessions) + 1, "gates": {key: c["gates"][key] for key in ("G1", "G2")},
+                  "web_by_phase_remaining": {key: limit - self.web_by_phase[key]
+                                              for key, limit in self.focus["web_by_phase"].items()}}
+        gap = c.get("active_focus_gap")
+        if gap:
+            result["active_followup"] = c["focus_gaps"][gap]
+        if c["gates"]["G1"] != "PASS":
+            result["competition_gaps"] = {
+                "critical_channels": c.get("missing_critical_channels", sorted(BASE_CRITICAL_CHANNELS)),
+                "critical_unknowns": c.get("critical_unknowns", []),
+                "domestic_alternatives_missing": not c.get("competition", {}).get("domestic"),
+                "unverified_domestic": [item["name"] for item in c.get("competition", {}).get("domestic", [])
+                                        if item["coverage"] == "unknown"],
+            }
+        if c["gates"]["G1"] == "PASS" and c["gates"]["G2"] == "PASS":
+            if c["stage"] == "AUDIT":
+                result["task"] = "audit"
+                return result
+            if not c["reviews"] or self.review_new_origins(c):
+                result["task"] = "evaluate"
+                return result
+            result["blocker"] = "Re-evaluation needs a new independent origin for the active hypothesis"
+        elif c["gates"]["G2"] != "PASS":
+            result["parallel_tasks"] = ["competition", "mine"] if c["gates"]["G1"] != "PASS" else ["mine"]
+        else:
+            result["parallel_tasks"] = ["competition"]
+        if stop == "web_budget":
+            result.update(task="finish", reason=stop, can_apply_saved_findings=True)
+        else:
+            result["task"] = "focus_research"
+        return result
 
-GLOBAL_ACTIONS = {"add_round", "reserve_web", "finish", "failure"}
+
+GLOBAL_ACTIONS = {"add_round", "reserve_web", "finish", "failure", "resume_focus"}
 ACTIONS = GLOBAL_ACTIONS | {"assumption", "evidence", "invalidate", "competition", "mine", "evaluate",
                            "audit", "disposition", "reinforce", "reopen", "approve", "plan", "lock_test",
-                           "start_test", "result", "build_ready", "validation_decision"}
+                           "start_test", "result", "build_ready", "validation_decision", "focus_gap"}

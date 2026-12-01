@@ -1,0 +1,327 @@
+from datetime import timedelta
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from engine import FOCUS_CONFIG, POLICY, ROOT
+from evidence import Invalid
+from fixture_data import Fixture, START, alternative, candidate, card, sample
+from pdh import report
+
+
+def channel(outcome, evidence_ids=None):
+    return {"query": "Fixture query", "finding": "Fixture result", "outcome": outcome,
+            "evidence_ids": evidence_ids or []}
+
+
+class FocusFixture(Fixture):
+    def __init__(self, sessions=3):
+        super().__init__(max_rounds=1, min_candidates_per_round=1, max_candidates_per_round=1,
+                         max_candidates=1, max_shortlist=1, max_web_calls=82)
+        self.journal.update(schema="1.2", mode="focus", focus={**FOCUS_CONFIG, "market": "Fixture niche",
+                                                               "max_sessions": sessions})
+
+    def assessment(self, unavailable=None, critical_unknowns=None, extra_critical=(), **changes):
+        channels = {"web": channel("found", ["competitor"]), "manual": channel("no_match"),
+                    "community": channel("inaccessible")}
+        if unavailable:
+            channels[unavailable] = channel("inaccessible")
+        return self.compete(channels=channels, critical_channels=["web", "manual", *extra_critical],
+                            critical_unknowns=critical_unknowns or [], **changes)
+
+    def gap(self, key="recent-problem", **changes):
+        return self.event("focus_gap", **{
+            "id": key, "hypothesis_id": "problem", "kind": "customer",
+            "question": "Does it happen more than once?", "method": "Find independent behavior records.",
+            "advance_if": "Two current independent cases describe the same workflow.",
+            "hold_if": "Only one case, or the customer segment remains unknown.",
+            "evidence_ids": ["p1"], **changes})
+
+    def close(self):
+        return self.add("finish", reason="focus_review")
+
+    def resume(self, gap="recent-problem"):
+        return self.add("resume_focus", gap_id=gap, reason="Follow the recorded question")
+
+
+class FocusTests(unittest.TestCase):
+    def test_focus_accepts_one_market_and_parallel_customer_investigation(self):
+        with self.assertRaises(Invalid):
+            FocusFixture().begin([candidate("a"), candidate("b")])
+        f = FocusFixture().begin().source_setup()
+        self.assertEqual(["competition", "mine"], f.run().next(START)["parallel_tasks"])
+        run = f.mine()
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
+        self.assertEqual(["competition"], run.next(START)["parallel_tasks"])
+
+    def test_access_failure_in_peripheral_channel_does_not_block_recommendation(self):
+        f = FocusFixture().begin().source_setup()
+        f.mine()
+        run = f.assessment()
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G1"])
+        self.assertIn("app_store", run.candidates["fixture"]["unchecked_competition_channels"])
+        self.assertEqual("evaluate", run.next(START)["task"])
+        f.evaluate()
+        self.assertEqual("SHORTLIST_READY", f.audit().candidates["fixture"]["status"])
+
+    def test_material_gap_blocks_recommendation_despite_independent_customers(self):
+        f = FocusFixture().begin().source_setup()
+        f.assessment(unavailable="app_store", extra_critical=["app_store"],
+                     critical_unknowns=["Direct app may already solve the task"])
+        f.mine()
+        state = f.run().next(START)
+        self.assertEqual(["app_store"], state["competition_gaps"]["critical_channels"])
+        self.assertEqual(["Direct app may already solve the task"], state["competition_gaps"]["critical_unknowns"])
+        self.assertEqual({"G1": "HOLD", "G2": "PASS"}, state["gates"])
+        with self.assertRaisesRegex(Invalid, "Blocked stage"):
+            f.evaluate()
+        with self.assertRaisesRegex(Invalid, "cannot be downgraded"):
+            f.assessment()
+        f.gap(kind="competition")
+        self.assertEqual([], f.close().shortlist())
+
+    def test_unknown_domestic_coverage_keeps_gate_held(self):
+        f = FocusFixture().begin().source_setup()
+        run = f.assessment(domestic=[alternative(coverage="unknown")])
+        self.assertEqual("HOLD", run.candidates["fixture"]["gates"]["G1"])
+        self.assertEqual(["Fixture substitute"], run.next(START)["competition_gaps"]["unverified_domestic"])
+
+    def test_month_precision_does_not_invent_date_or_upgrade_resolved_feedback(self):
+        rows = [sample("p1", observed_at=None, observed_month="2026-11"),
+                sample("p2"), sample("competitor", kind="official", level=1)]
+        f = FocusFixture().begin().source_setup(rows=rows)
+        self.assertEqual("PASS", f.mine().candidates["fixture"]["gates"]["G2"])
+        self.assertIsNone(f.run().candidates["fixture"]["ledger"]["p1"]["observed_at"])
+        rows[0]["current_status"] = "resolved"
+        f = FocusFixture().begin().source_setup(rows=rows)
+        with self.assertRaisesRegex(Invalid, "current"):
+            f.mine()
+        with self.assertRaises(ValueError):
+            FocusFixture().begin().source_setup(rows=[sample("p1", observed_at=None, observed_month="2026-13")])
+
+    def test_invalidation_clears_g2_even_if_competition_is_still_pending(self):
+        f = FocusFixture().begin().source_setup()
+        f.mine()
+        c = f.event("invalidate", id="p1", reason="Fixture complaint was resolved").candidates["fixture"]
+        self.assertEqual("HOLD", c["status"])
+        self.assertEqual("HOLD", c["gates"]["G2"])
+        f.gap(evidence_ids=[])
+        f.close()
+        f.resume()
+        with self.assertRaisesRegex(Invalid, "invalidated"):
+            f.mine()
+
+    def test_focus_still_rejects_duplicate_experiences(self):
+        f = FocusFixture().begin().source_setup(rows=[sample("p1"), sample("p2", independent_group="p1")])
+        with self.assertRaisesRegex(Invalid, "Duplicate original"):
+            f.mine()
+
+    def test_customer_web_budget_is_protected_by_phase_caps(self):
+        f = FocusFixture().begin()
+        with self.assertRaisesRegex(Invalid, "Specify a focus web phase"):
+            f.add("reserve_web", count=1, purpose="No phase")
+        with self.assertRaisesRegex(Invalid, "phase budget exceeded"):
+            f.add("reserve_web", count=19, phase="competition", purpose="Too much")
+        run = f.add("reserve_web", count=18, phase="competition", purpose="Competition sources")
+        left = run.next(START)["web_by_phase_remaining"]
+        self.assertEqual(0, left["competition"])
+        self.assertEqual(36, left["customer"])
+
+    def test_report_zero_with_followup_and_protected_test(self):
+        f = FocusFixture().begin().source_setup()
+        test = card(metric_kind="problem_behavior", feature_ids=[], contact_required=True)
+        f.event("lock_test", test_id="initial", scope="evidence_only", card=test)
+        f.gap(test_id="initial")
+        run = f.close()
+        self.assertEqual([], run.shortlist())
+        self.assertIn("최종 후보 0개", report(run))
+        self.assertIn("Does it happen more than once?", report(run))
+        self.assertIn("WAITING_FOR_EVIDENCE", report(run))
+        f.approve("experiment_execution", "initial")
+        with self.assertRaisesRegex(Invalid, "customer contact"):
+            f.event("start_test", test_id="initial",
+                    criteria_digest=run.candidates["fixture"]["tests"]["initial"]["digest"])
+
+    def test_report_matches_session_cap_with_or_without_a_followup(self):
+        for sessions in (1, 2):
+            for has_gap in (False, True):
+                with self.subTest(sessions=sessions, has_gap=has_gap):
+                    f = FocusFixture(sessions=sessions).begin().source_setup()
+                    if has_gap:
+                        f.gap()
+                        run = f.close()
+                    else:
+                        f.event("disposition", outcome="HOLD", code="insufficient_evidence",
+                                reason="Fixture evidence gap", evidence_ids=[])
+                        run = f.add("finish", reason="round_budget")
+                    self.assertEqual(["recent-problem"] if sessions == 2 and has_gap else [],
+                                     run.next(START)["resume_options"])
+                    content = report(run)
+                    self.assertEqual(sessions == 1, "추가 집중 조사는 새 실행에서 진행하세요" in content)
+                    self.assertEqual(sessions == 2 and not has_gap, "같은 실행에서 이어갈 수 있습니다" in content)
+                    self.assertEqual(has_gap, "Does it happen more than once?" in content)
+
+    def test_report_shows_cumulative_phase_inputs_and_public_followup_sources(self):
+        f = FocusFixture().begin().source_setup()
+        f.event("evidence", rows=[sample("private", url=None, locator="private interview notes"),
+                                  sample("interview", kind="customer_interview", level=3),
+                                  sample("invalidated")])
+        f.add("reserve_web", phase="customer", count=3, purpose="Initial customer sources")
+        f.gap()
+        f.close()
+        f.resume()
+        f.add("reserve_web", phase="customer", count=2, purpose="New customer sources")
+        f.add("reserve_web", phase="followup", count=1, purpose="Confirm original source")
+        f.gap(key="new-gap", evidence_ids=["p1", "private", "interview", "invalidated"])
+        f.event("invalidate", id="invalidated", reason="Fixture source withdrawn")
+        content = report(f.close())
+        self.assertIn("웹 입력 누적 6개 · 이번 세션 3개", content)
+        self.assertIn("단계별 웹 입력 누적 · 초기 탐색 0개 · 경쟁 0개 · 고객 5개 · 후속 1개", content)
+        self.assertIn("[p1](https://example.invalid/p1), private, interview, invalidated (무효)", content)
+        self.assertNotIn("private interview notes", content)
+        self.assertNotIn("https://example.invalid/interview", content)
+        self.assertNotIn("https://example.invalid/invalidated", content)
+
+    def test_evidence_only_result_can_arrive_after_pause_and_support_g2(self):
+        f = FocusFixture().begin().source_setup(rows=[sample("p1"), sample("competitor", kind="official", level=1)])
+        f.assessment()
+        test = card(metric_kind="problem_behavior", feature_ids=[], contact_required=True)
+        locked = f.event("lock_test", test_id="initial", scope="evidence_only", card=test)
+        criteria = locked.candidates["fixture"]["tests"]["initial"]["digest"]
+        f.gap(test_id="initial")
+        f.close()
+        f.approve("experiment_execution", "initial")
+        f.approve("customer_contact", "initial")
+        f.event("start_test", test_id="initial", criteria_digest=criteria)
+        for key in ("interview-1", "interview-2"):
+            f.event("evidence", rows=[sample(key, kind="customer_interview", level=3, experiment_id="initial")])
+        result = f.event("result", test_id="initial", criteria_digest=criteria, sample_n=2,
+                         metric_value=1, valid=True, raw_locator="Fixture notes", rationale="Fixture observed",
+                         evidence_ids=["interview-1", "interview-2"])
+        self.assertEqual("PASS", result.candidates["fixture"]["tests"]["initial"]["result"]["outcome"])
+        f.resume()
+        run = f.mine(problem_ids=["interview-1", "interview-2"], workaround_ids=["interview-1"])
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
+        self.assertEqual([], run.shortlist())
+
+    def test_resumed_competition_fills_only_the_missing_channel(self):
+        f = FocusFixture().begin().source_setup()
+        f.assessment(unavailable="app_store", extra_critical=["app_store"])
+        f.mine()
+        f.gap(kind="competition")
+        f.close()
+        f.resume()
+        run = f.compete(channels={"app_store": channel("found", ["competitor"])},
+                        critical_channels=["web", "manual", "app_store"], critical_unknowns=[])
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G1"])
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
+        self.assertEqual("found", run.candidates["fixture"]["competition"]["channels"]["web"]["outcome"])
+
+    def test_resume_preserves_gates_evidence_and_search_history(self):
+        f = FocusFixture(sessions=2).begin().source_setup()
+        f.assessment()
+        f.add("reserve_web", count=4, phase="competition", purpose="Captured competitors")
+        f.gap()
+        f.close()
+        with self.assertRaisesRegex(Invalid, "recorded follow-up"):
+            f.resume("invented")
+        run = f.resume()
+        self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G1"])
+        self.assertIn("p1", run.candidates["fixture"]["ledger"])
+        self.assertEqual(0, run.session_web_calls)
+        self.assertEqual(4, run.web_calls)
+        self.assertEqual(4, run.focus_sessions[0]["web_by_phase"]["competition"])
+        self.assertEqual(["mine"], run.next(START)["parallel_tasks"])
+        f.gap("new-gap")
+        f.close()
+        with self.assertRaisesRegex(Invalid, "session cap"):
+            f.resume("new-gap")
+
+    def test_resume_does_not_reuse_same_gap_or_reassess_unchanged_evidence(self):
+        f = FocusFixture().begin().source_setup()
+        f.assessment()
+        f.mine()
+        f.evaluate()
+        f.audit(critical_blockers=["New observation needed"])
+        f.gap()
+        f.close()
+        run = f.resume()
+        self.assertIn("new independent origin", run.next(START)["blocker"])
+        with self.assertRaisesRegex(Invalid, "new independent"):
+            f.evaluate()
+        f.event("evidence", rows=[sample("new-press", kind="official", level=1)])
+        with self.assertRaisesRegex(Invalid, "new independent"):
+            f.evaluate()
+        f.event("evidence", rows=[sample("new-source")])
+        self.assertEqual("evaluate", f.run().next(START)["task"])
+        f.close()
+        with self.assertRaisesRegex(Invalid, "already received"):
+            f.resume()
+
+    def test_new_evidence_returns_pending_audit_to_evaluation_in_same_session(self):
+        f = FocusFixture(sessions=1).begin().source_setup()
+        f.assessment()
+        f.mine()
+        original = f.evaluate().candidates["fixture"]["fingerprint"]
+        duplicate = f.event("evidence", rows=[sample("copy", url=sample("p1")["url"], independent_group="p1")])
+        self.assertEqual("audit", duplicate.next(START)["task"])
+        same_group = f.event("evidence", rows=[sample("same-group", independent_group="p1")])
+        self.assertIn("new independent origin", same_group.next(START).get("blocker", ""))
+        with self.assertRaisesRegex(Invalid, "new independent"):
+            f.evaluate()
+        new = f.event("evidence", rows=[sample("independent-source")])
+        self.assertEqual("evaluate", new.next(START)["task"])
+        evaluated = f.evaluate()
+        self.assertNotEqual(original, evaluated.candidates["fixture"]["fingerprint"])
+        with self.assertRaisesRegex(Invalid, "current evaluated evidence fingerprint"):
+            f.audit(basis=original)
+        approved = f.audit()
+        self.assertEqual("SHORTLIST_READY", approved.candidates["fixture"]["status"])
+        self.assertEqual([], approved.focus_sessions)
+
+    def test_legacy_next_reports_access_block_instead_of_mine(self):
+        f = Fixture().begin().source_setup()
+        channels = {key: channel("no_match") for key in POLICY["domestic_channels"]}
+        channels["community"] = channel("inaccessible")
+        run = f.compete(channels=channels)
+        self.assertEqual("competition_gap", run.next(START)["task"])
+        with self.assertRaisesRegex(Invalid, "G1 HOLD"):
+            f.mine()
+
+    def test_saved_findings_can_be_applied_after_last_web_reservation(self):
+        f = FocusFixture().begin().source_setup()
+        for phase, count in FOCUS_CONFIG["web_by_phase"].items():
+            f.add("reserve_web", phase=phase, count=count, purpose="Fixed web input")
+        run = f.run()
+        self.assertTrue(run.next(START + timedelta(seconds=20))["can_apply_saved_findings"])
+        f.mine()
+        f.assessment()
+        self.assertEqual("evaluate", f.run().next(START)["task"])
+
+    def test_cli_runs_focus_and_reopens_handoff(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = [sys.executable, "-B", str(ROOT / "scripts/pdh.py"), "--state-dir", tmp]
+
+            def cli(*args):
+                return subprocess.run(cmd + list(args), cwd=ROOT, capture_output=True, text=True)
+
+            self.assertNotEqual(0, cli("init", "no-market", "--mode", "focus").returncode)
+            self.assertEqual(0, cli("init", "focus", "--mode", "focus", "--market", "Fixture niche").returncode)
+            f = FocusFixture().begin().source_setup()
+            f.gap()
+            f.close()
+            for event in f.journal["events"]:
+                path = root / "event.json"
+                path.write_text(json.dumps({key: v for key, v in event.items() if key != "at"}))
+                run = cli("apply", "focus", str(path))
+                self.assertEqual(0, run.returncode, run.stderr)
+            self.assertEqual(0, cli("check", "focus").returncode)
+            self.assertIn("Does it happen", cli("report", "focus").stdout)
+            resume = cli("resume-focus", "focus", "--gap", "recent-problem", "--reason", "Fixture follow-up")
+            self.assertEqual(0, resume.returncode, resume.stderr)
+            self.assertIn("active_followup", resume.stdout)

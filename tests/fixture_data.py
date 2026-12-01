@@ -54,17 +54,17 @@ class Fixture:
     def run(self):
         return Run(deepcopy(self.journal))
 
-    def add(self, kind, **fields):
+    def add(self, event_type, **fields):
         offset = len(self.journal["events"]) + 1
-        event = {"type": kind, "at": (START + timedelta(seconds=offset)).isoformat(), **fields}
+        event = {"type": event_type, "at": (START + timedelta(seconds=offset)).isoformat(), **fields}
         journal = deepcopy(self.journal)
         journal["events"].append(event)
         run = Run(deepcopy(journal))
         self.journal = journal
         return run
 
-    def event(self, kind, cid="fixture", **fields):
-        return self.add(kind, candidate=cid, **fields)
+    def event(self, event_type, cid="fixture", **fields):
+        return self.add(event_type, candidate=cid, **fields)
 
     def approve(self, action, scope, cid="fixture", **changes):
         return self.event("approve", cid, action=action, **{"scope": scope, "actor": "user",
