@@ -123,6 +123,9 @@ class Run:
     def shortlist(self):
         return [c for c in self.candidates.values() if c["status"] in {"SHORTLIST_READY", "BUILD_READY"}]
 
+    def has_focus_session_slot(self):
+        return len(self.focus_sessions) + 1 < self.focus["max_sessions"]
+
     def budget_stop(self, now):
         if self.event_count >= self.budget["max_events"]:
             return "event_budget"
@@ -230,6 +233,9 @@ class Run:
         for row in e["rows"]:
             require(all(key in c["ledger"] and key != row["id"] for key in row["counter_evidence_ids"]),
                     "Unknown or self-linked counter-evidence ID")
+        if (self.focus and c["status"] == "ACTIVE" and c["stage"] == "AUDIT" and
+                evidence_origins(c["ledger"]) != c["review_sources"]):
+            self.route_focus(c)
 
     def invalidate(self, c, e):
         key = e["id"]
@@ -510,7 +516,7 @@ class Run:
 
     def resume_focus(self, e):
         require(self.focus and self.finished and self.finished["count"] == 0 and not self.shortlist() and
-                len(self.focus_sessions) + 1 < self.focus["max_sessions"],
+                self.has_focus_session_slot(),
                 "Only a held focus can resume within its session cap")
         candidate = next(iter(self.candidates.values()), None)
         require(candidate and candidate["status"] == "HOLD", "Only a held focus candidate can resume")
@@ -735,7 +741,7 @@ class Run:
                 used = {session["gap_id"] for session in self.focus_sessions}
                 result["resume_options"] = [gap["id"] for gap in result["followups"] if gap["id"] not in used
                                             and self.finished["count"] == 0 and candidate["status"] == "HOLD" and
-                                            len(self.focus_sessions) + 1 < self.focus["max_sessions"]]
+                                            self.has_focus_session_slot()]
             return result
         if len(self.shortlist()) == self.budget["max_shortlist"]:
             return {"task": "finish", "reason": "shortlist_cap"}

@@ -97,6 +97,12 @@ def report(run):
         lines.extend(["", "## 집중 탐색 기록", "", f"- 시장 {run.focus['market']}",
                       f"- 완료한 조사 세션 {len(run.focus_sessions) + 1}회",
                       f"- 웹 입력 누적 {run.web_calls}개 · 이번 세션 {run.session_web_calls}개"])
+        phase_labels = {"landscape": "초기 탐색", "competition": "경쟁", "customer": "고객", "followup": "후속"}
+        phase_totals = []
+        for phase, label in phase_labels.items():
+            count = run.web_by_phase[phase] + sum(session["web_by_phase"][phase] for session in run.focus_sessions)
+            phase_totals.append(f"{label} {count}개")
+        lines.append("- 단계별 웹 입력 누적 · " + " · ".join(phase_totals))
         for c in run.candidates.values():
             lines.extend(["", f"### {c['name']}", "",
                           f"- 판단 `{c['status']}` · G1 `{c['gates']['G1']}` · G2 `{c['gates']['G2']}`"])
@@ -124,14 +130,25 @@ def report(run):
                 used = {session["gap_id"] for session in run.focus_sessions}
                 current_gaps = [gap for key, gap in gaps.items() if key not in used]
                 lines.extend(["", "#### 다음 검증", ""])
-                if not current_gaps:
+                if not run.has_focus_session_slot():
+                    lines.extend(["세션 한도에 도달했습니다. 추가 집중 조사는 새 실행에서 진행하세요.", ""])
+                elif not current_gaps:
                     lines.append("새 후속 검증이 등록되면 같은 실행에서 이어갈 수 있습니다.")
                 for gap in current_gaps:
                     lines.extend([f"- **{gap['id']}** {gap['question']}", f"  - 방법 {gap['method']}",
                                   f"  - 다음 검토 조건 {gap['advance_if']}",
                                   f"  - 보류 조건 {gap['hold_if']}"])
                     if gap["evidence_ids"]:
-                        lines.append(f"  - 관련 근거 {', '.join(gap['evidence_ids'])}")
+                        sources = []
+                        for evidence_id in gap["evidence_ids"]:
+                            row = c["ledger"][evidence_id]
+                            if row["invalidated"]:
+                                sources.append(f"{evidence_id} (무효)")
+                            elif row["url"] and usable(row) and row["level"] <= 2 and not row["experiment_id"]:
+                                sources.append(f"[{evidence_id}]({row['url']})")
+                            else:
+                                sources.append(evidence_id)
+                        lines.append(f"  - 관련 근거 {', '.join(sources)}")
                     if gap.get("test_id"):
                         test = c["tests"][gap["test_id"]]
                         lines.append(f"  - 검증 카드 `{gap['test_id']}` · 판정 "

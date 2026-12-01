@@ -146,6 +146,46 @@ class FocusTests(unittest.TestCase):
             f.event("start_test", test_id="initial",
                     criteria_digest=run.candidates["fixture"]["tests"]["initial"]["digest"])
 
+    def test_report_matches_session_cap_with_or_without_a_followup(self):
+        for sessions in (1, 2):
+            for has_gap in (False, True):
+                with self.subTest(sessions=sessions, has_gap=has_gap):
+                    f = FocusFixture(sessions=sessions).begin().source_setup()
+                    if has_gap:
+                        f.gap()
+                        run = f.close()
+                    else:
+                        f.event("disposition", outcome="HOLD", code="insufficient_evidence",
+                                reason="Fixture evidence gap", evidence_ids=[])
+                        run = f.add("finish", reason="round_budget")
+                    self.assertEqual(["recent-problem"] if sessions == 2 and has_gap else [],
+                                     run.next(START)["resume_options"])
+                    content = report(run)
+                    self.assertEqual(sessions == 1, "추가 집중 조사는 새 실행에서 진행하세요" in content)
+                    self.assertEqual(sessions == 2 and not has_gap, "같은 실행에서 이어갈 수 있습니다" in content)
+                    self.assertEqual(has_gap, "Does it happen more than once?" in content)
+
+    def test_report_shows_cumulative_phase_inputs_and_public_followup_sources(self):
+        f = FocusFixture().begin().source_setup()
+        f.event("evidence", rows=[sample("private", url=None, locator="private interview notes"),
+                                  sample("interview", kind="customer_interview", level=3),
+                                  sample("invalidated")])
+        f.add("reserve_web", phase="customer", count=3, purpose="Initial customer sources")
+        f.gap()
+        f.close()
+        f.resume()
+        f.add("reserve_web", phase="customer", count=2, purpose="New customer sources")
+        f.add("reserve_web", phase="followup", count=1, purpose="Confirm original source")
+        f.gap(key="new-gap", evidence_ids=["p1", "private", "interview", "invalidated"])
+        f.event("invalidate", id="invalidated", reason="Fixture source withdrawn")
+        content = report(f.close())
+        self.assertIn("웹 입력 누적 6개 · 이번 세션 3개", content)
+        self.assertIn("단계별 웹 입력 누적 · 초기 탐색 0개 · 경쟁 0개 · 고객 5개 · 후속 1개", content)
+        self.assertIn("[p1](https://example.invalid/p1), private, interview, invalidated (무효)", content)
+        self.assertNotIn("private interview notes", content)
+        self.assertNotIn("https://example.invalid/interview", content)
+        self.assertNotIn("https://example.invalid/invalidated", content)
+
     def test_evidence_only_result_can_arrive_after_pause_and_support_g2(self):
         f = FocusFixture().begin().source_setup(rows=[sample("p1"), sample("competitor", kind="official", level=1)])
         f.assessment()
@@ -221,6 +261,27 @@ class FocusTests(unittest.TestCase):
         f.close()
         with self.assertRaisesRegex(Invalid, "already received"):
             f.resume()
+
+    def test_new_evidence_returns_pending_audit_to_evaluation_in_same_session(self):
+        f = FocusFixture(sessions=1).begin().source_setup()
+        f.assessment()
+        f.mine()
+        original = f.evaluate().candidates["fixture"]["fingerprint"]
+        duplicate = f.event("evidence", rows=[sample("copy", url=sample("p1")["url"], independent_group="p1")])
+        self.assertEqual("audit", duplicate.next(START)["task"])
+        same_group = f.event("evidence", rows=[sample("same-group", independent_group="p1")])
+        self.assertIn("new independent origin", same_group.next(START).get("blocker", ""))
+        with self.assertRaisesRegex(Invalid, "new independent"):
+            f.evaluate()
+        new = f.event("evidence", rows=[sample("independent-source")])
+        self.assertEqual("evaluate", new.next(START)["task"])
+        evaluated = f.evaluate()
+        self.assertNotEqual(original, evaluated.candidates["fixture"]["fingerprint"])
+        with self.assertRaisesRegex(Invalid, "current evaluated evidence fingerprint"):
+            f.audit(basis=original)
+        approved = f.audit()
+        self.assertEqual("SHORTLIST_READY", approved.candidates["fixture"]["status"])
+        self.assertEqual([], approved.focus_sessions)
 
     def test_legacy_next_reports_access_block_instead_of_mine(self):
         f = Fixture().begin().source_setup()
