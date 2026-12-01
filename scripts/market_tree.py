@@ -3,6 +3,33 @@ from engine import Run
 from evidence import identifier, known, normalized, require
 
 
+def held_followups(run, candidate, task):
+    resumable = set(task["resume_options"])
+    followups = []
+    for gap in task["followups"]:
+        can_resume = gap["id"] in resumable
+        test_id = gap.get("test_id")
+        item = {key: gap[key] for key in
+                ("id", "hypothesis_id", "kind", "question", "method", "advance_if", "hold_if")}
+        item["can_resume"] = can_resume
+        if test_id:
+            test = candidate["tests"][test_id]
+            item["test_id"] = test_id
+            if "result" in test:
+                item.update(task="review_result", outcome=test["result"]["outcome"])
+            elif "started_at" in test:
+                item["task"] = "await_result"
+            else:
+                missing = run.missing_test_approvals(candidate, test_id)
+                item.update(task="request_approval" if missing else "start_test", missing_approvals=missing)
+        elif can_resume:
+            item["task"] = "resume_focus"
+        else:
+            continue
+        followups.append(item)
+    return followups
+
+
 def market_tree(manifest, state_dir, read):
     market = manifest.get("market")
     branches = manifest.get("branches")
@@ -37,6 +64,7 @@ def market_tree(manifest, state_dir, read):
                     entry["resume_options"] = task["resume_options"]
                     entry["unstarted_experiments"] = [key for key, test in candidate["tests"].items()
                                                      if "started_at" not in test]
+                    entry["followups"] = held_followups(run, candidate, task)
             else:
                 entry.update(status="CLOSED", reason=run.finished["reason"])
         entries.append(entry)

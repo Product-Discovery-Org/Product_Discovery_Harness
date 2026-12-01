@@ -26,6 +26,11 @@ TERMINAL = {"SHORTLIST_READY", "HOLD", "PARKED", "STOP", "BUILD_READY"}
 APPROVALS = {"market_selection", "product_selection", "brief_approval", "customer_contact",
              "experiment_execution", "paid_experiment", "development", "deployment"}
 BLOCKING_DISPOSITIONS = {"HOLD", "PARKED", "STOP"}
+TEST_APPROVAL_ERRORS = {
+    "experiment_execution": "Explicit experiment approval required",
+    "customer_contact": "Separate customer contact approval required",
+    "paid_experiment": "Separate paid experiment approval required",
+}
 
 
 def stamp(value):
@@ -616,18 +621,25 @@ class Run:
             c["gates"]["G5"] = "PASS"
         self.record(c, {**e, "criteria_digest": digest(card)})
 
+    def missing_test_approvals(self, c, test_id):
+        card = c["tests"][test_id]["card"]
+        required = ["experiment_execution"]
+        if card["contact_required"]:
+            required.append("customer_contact")
+        if card["cost_krw"]:
+            required.append("paid_experiment")
+        return [action for action in required if not self.has_approval(c, action, test_id)]
+
     def start_test(self, c, e):
-        test = c["tests"][e["test_id"]]
-        scope = e["test_id"]
+        test_id = e["test_id"]
+        test = c["tests"][test_id]
         require("started_at" not in test and stamp(e["at"]) > stamp(test["locked_at"]) and
                 e["criteria_digest"] == test["digest"], "Test must start after the recorded criteria lock")
         require(test["scope"] == "evidence_only" or (c["gates"]["G4"] == "PASS" and c["gates"]["G5"] == "PASS"),
                 "Product test gates are no longer valid")
-        require(self.has_approval(c, "experiment_execution", scope), "Explicit experiment approval required")
-        if test["card"]["contact_required"]:
-            require(self.has_approval(c, "customer_contact", scope), "Separate customer contact approval required")
-        if test["card"]["cost_krw"]:
-            require(self.has_approval(c, "paid_experiment", scope), "Separate paid experiment approval required")
+        missing = self.missing_test_approvals(c, test_id)
+        if missing:
+            raise Invalid(TEST_APPROVAL_ERRORS[missing[0]])
         test["started_at"] = e["at"]
         self.record(c, e)
 

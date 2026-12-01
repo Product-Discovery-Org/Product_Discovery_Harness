@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from evidence import Invalid
+from fixture_data import card
 from market_tree import market_tree
 from test_focus import FocusFixture
 
@@ -42,6 +43,67 @@ class MarketTreeTests(unittest.TestCase):
         self.write_run("second", FocusFixture().begin())
         self.assertEqual("continue_branch", self.tree()["next"]["task"])
         self.assertEqual("second", self.tree()["next"]["run"])
+
+    def test_held_branches_report_research_and_scoped_experiment_actions(self):
+        research = FocusFixture().begin().source_setup()
+        research.gap(method="Review independent public records.")
+        research.close()
+        self.write_run("first", research)
+
+        pilot = FocusFixture().begin().source_setup()
+        pilot.gap(key="separate-question", kind="competition")
+        test = card(metric_kind="problem_behavior", feature_ids=[], contact_required=True, cost_krw=1000)
+        locked = pilot.event("lock_test", test_id="pilot", scope="evidence_only", card=test)
+        pilot.gap(key="pilot-gap", test_id="pilot")
+        pilot.close()
+        pilot.approve("experiment_execution", "pilot")
+        self.write_run("second", pilot)
+
+        result = self.tree()
+        self.assertEqual("review_blockers", result["next"]["task"])
+        self.assertEqual([], result["shortlisted_runs"])
+        research_step, = result["branches"][0]["followups"]
+        self.assertEqual("resume_focus", research_step["task"])
+        self.assertEqual("Review independent public records.", research_step["method"])
+        separate, step = result["branches"][1]["followups"]
+        self.assertEqual("resume_focus", separate["task"])
+        self.assertEqual("request_approval", step["task"])
+        self.assertEqual("pilot", step["test_id"])
+        self.assertEqual(["customer_contact", "paid_experiment"], step["missing_approvals"])
+
+        pilot.approve("customer_contact", "pilot")
+        pilot.approve("paid_experiment", "pilot")
+        self.write_run("second", pilot)
+        self.assertEqual("start_test", self.tree()["branches"][1]["followups"][1]["task"])
+        criteria = locked.candidates["fixture"]["tests"]["pilot"]["digest"]
+        pilot.event("start_test", test_id="pilot", criteria_digest=criteria)
+        self.write_run("second", pilot)
+        self.assertEqual("await_result", self.tree()["branches"][1]["followups"][1]["task"])
+
+        pilot.event("result", test_id="pilot", criteria_digest=criteria, sample_n=0,
+                    metric_value=0, valid=False, raw_locator="Fixture notes",
+                    rationale="No valid observations", evidence_ids=[])
+        self.write_run("second", pilot)
+        result = self.tree()
+        step = result["branches"][1]["followups"][1]
+        self.assertEqual(("review_result", "HOLD"), (step["task"], step["outcome"]))
+        self.assertEqual([], result["shortlisted_runs"])
+
+    def test_session_cap_does_not_hide_a_linked_experiment(self):
+        held = FocusFixture(sessions=1).begin().source_setup()
+        held.gap(key="unlinked")
+        test = card(metric_kind="problem_behavior", feature_ids=[])
+        held.event("lock_test", test_id="pilot", scope="evidence_only", card=test)
+        held.gap(key="pilot-gap", test_id="pilot")
+        held.close()
+        self.write_run("first", held)
+
+        result = self.tree()["branches"][0]
+        self.assertEqual([], result["resume_options"])
+        step, = result["followups"]
+        self.assertFalse(step["can_resume"])
+        self.assertEqual("request_approval", step["task"])
+        self.assertEqual(["experiment_execution"], step["missing_approvals"])
 
     def test_review_starts_only_after_a_real_shortlist(self):
         first = FocusFixture().begin().source_setup()
