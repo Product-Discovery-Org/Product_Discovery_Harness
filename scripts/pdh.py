@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 
 from engine import CONFIG, FOCUS_CONFIG, ROOT, REPORT_FIELDS, Run, competition_queries
 from evidence import identifier, require, usable
+from market_tree import market_tree
 
 
 def now():
@@ -170,10 +171,15 @@ def main():
     out.add_argument("--output", type=Path)
     queries = sub.add_parser("queries")
     queries.add_argument("market")
+    tree = sub.add_parser("tree", help="Compare separate focus runs in a single market")
+    tree.add_argument("manifest", type=Path)
     args = parser.parse_args()
 
     if args.command == "queries":
         print(as_json(competition_queries(args.market)), end="")
+        return
+    if args.command == "tree":
+        print(as_json(market_tree(read(args.manifest), args.state_dir, read)), end="")
         return
     require(identifier(args.run), "Invalid run ID")
     state_dir = args.state_dir

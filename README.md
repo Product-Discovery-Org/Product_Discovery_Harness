@@ -82,7 +82,7 @@ python3 scripts/pdh.py init shift-pay --mode focus --market '교대·시급 근�
 python3 scripts/pdh.py next shift-pay
 ```
 
-집중 모드에서는 같은 시장 안에서 고객 문제, 기존 대안, 반례를 함께 조사합니다. 후속 질문과 검증 기준을 기록하면 보류한 세션도 같은 실행에서 이어갈 수 있습니다. [집중 탐색과 재개 예시](workflows/focus.md)
+집중 모드에서는 같은 시장 안에서 고객 문제, 기존 대안, 반례를 함께 조사합니다. 후속 질문과 검증 기준을 기록하면 보류한 세션도 같은 실행에서 이어갈 수 있습니다. [집중 탐색과 재개 예시](workflows/focus.md) · [큰 시장을 세부 과업으로 나눠 탐색하기](workflows/market-tree.md)
 
 ## 저장소에서 찾을 수 있는 것
 
