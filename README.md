@@ -1,4 +1,4 @@
-# Product Discovery Harness v1.1
+# Product Discovery Harness v1.2
 
 한국 B2C에서 1인 개발자가 진입할 만한 시장을 조사하고, 실제 고객 문제와 국내 경쟁 구도를 확인해 검토할 후보를 고릅니다. 조건을 충족한 후보를 최대 두 개 제시합니다. 적합한 후보가 없으면 0개로 종료합니다.
 
@@ -74,6 +74,15 @@ python3 -B vendor/pdh-v1.0.0/scripts/validate_bundle.py
 ```
 
 고정 테스트는 프로그램 동작을 확인합니다. 실제 웹 조사, 시장의 사업성, Work의 스킬 자동 발견은 별도 확인이 필요합니다. [구현 검증 기록](reports/implementation-verification.md) · [테스트 범위](tests/README.md)
+
+## 한 시장 집중 탐색
+
+```sh
+python3 scripts/pdh.py init shift-pay --mode focus --market '교대·시급 근로자의 생활비 관리'
+python3 scripts/pdh.py next shift-pay
+```
+
+집중 모드에서는 같은 시장 안에서 고객 문제, 기존 대안, 반례를 함께 조사합니다. 후속 질문과 검증 기준을 기록하면 보류한 세션도 같은 실행에서 이어갈 수 있습니다. [집중 탐색과 재개 예시](workflows/focus.md)
 
 ## 저장소에서 찾을 수 있는 것
 

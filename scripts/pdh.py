@@ -10,8 +10,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from engine import CONFIG, ROOT, REPORT_FIELDS, Run, competition_queries
-from evidence import identifier, require
+from engine import CONFIG, FOCUS_CONFIG, ROOT, REPORT_FIELDS, Run, competition_queries
+from evidence import identifier, require, usable
 
 
 def now():
@@ -92,6 +92,49 @@ def report(run):
             source = f"[{row['locator']}]({row['url']})" if row["url"] else row["locator"]
             lines.append(f"- {key} · E{row['level']} · {source}")
         lines.append("")
+    if run.focus:
+        lines.extend(["", "## 집중 탐색 기록", "", f"- 시장 {run.focus['market']}",
+                      f"- 완료한 조사 세션 {len(run.focus_sessions) + 1}회",
+                      f"- 웹 입력 누적 {run.web_calls}개 · 이번 세션 {run.session_web_calls}개"])
+        for c in run.candidates.values():
+            lines.extend(["", f"### {c['name']}", "",
+                          f"- 판단 `{c['status']}` · G1 `{c['gates']['G1']}` · G2 `{c['gates']['G2']}`"])
+            if c["reason"]:
+                lines.append(f"- 종료 판단 {c['reason']}")
+            competition = c.get("competition", {})
+            for title, items in (
+                ("미해결 경쟁 공백", c.get("critical_unknowns", [])),
+                ("필수 미확인 채널", c.get("missing_critical_channels", [])),
+                ("원문 접근 실패 채널", [key for key, item in competition.get("channels", {}).items()
+                                    if item["outcome"] == "inaccessible"]),
+                ("미조사 채널", c.get("unchecked_competition_channels", [])),
+            ):
+                if items:
+                    lines.append(f"- {title} {', '.join(items)}")
+            if c["assumptions"]:
+                lines.extend(["", "#### 조사한 가설", ""])
+                for key, item in c["assumptions"].items():
+                    rows = [row for row in c["ledger"].values() if usable(row) and key in row["hypothesis_ids"]]
+                    customer = [row["id"] for row in rows if row["level"] >= 2 and row["current_status"] == "current"]
+                    linked = ", ".join(customer) if customer else "현재 고객 근거 없음"
+                    lines.append(f"- **{key}** {item['claim']} ({linked})")
+            if c["status"] == "HOLD":
+                gaps = c.get("focus_gaps", {})
+                used = {session["gap_id"] for session in run.focus_sessions}
+                current_gaps = [gap for key, gap in gaps.items() if key not in used]
+                lines.extend(["", "#### 다음 검증", ""])
+                if not current_gaps:
+                    lines.append("새 후속 검증이 등록되면 같은 실행에서 이어갈 수 있습니다.")
+                for gap in current_gaps:
+                    lines.extend([f"- **{gap['id']}** {gap['question']}", f"  - 방법 {gap['method']}",
+                                  f"  - 다음 검토 조건 {gap['advance_if']}",
+                                  f"  - 보류 조건 {gap['hold_if']}"])
+                    if gap["evidence_ids"]:
+                        lines.append(f"  - 관련 근거 {', '.join(gap['evidence_ids'])}")
+                    if gap.get("test_id"):
+                        test = c["tests"][gap["test_id"]]
+                        lines.append(f"  - 검증 카드 `{gap['test_id']}` · 판정 "
+                                     f"`{test.get('result', {}).get('outcome', 'WAITING_FOR_EVIDENCE')}`")
     return "\n".join(lines) + "\n"
 
 
@@ -101,8 +144,13 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
     init.add_argument("run")
-    init.add_argument("--mode", choices=["auto", "manual"], default="auto")
+    init.add_argument("--mode", choices=["auto", "manual", "focus"], default="auto")
     init.add_argument("--budget", type=Path)
+    init.add_argument("--market", help="Required for focus mode")
+    resume = sub.add_parser("resume-focus")
+    resume.add_argument("run")
+    resume.add_argument("--gap", required=True)
+    resume.add_argument("--reason", required=True)
     apply = sub.add_parser("apply")
     apply.add_argument("run")
     apply.add_argument("event", type=Path)
@@ -138,16 +186,27 @@ def main():
             budget = read(args.budget) if args.budget else dict(CONFIG)
             data = {"schema": "1.1", "id": args.run, "mode": args.mode, "budget": budget,
                     "created_at": now().isoformat(), "events": []}
+            if args.mode == "focus":
+                data["schema"] = "1.2"
+                data["focus"] = {**FOCUS_CONFIG, "market": args.market}
+                budget.update(max_rounds=1, max_candidates=1, min_candidates_per_round=1,
+                              max_candidates_per_round=1, max_shortlist=1,
+                              max_web_calls=sum(FOCUS_CONFIG["web_by_phase"].values()))
+            else:
+                require(args.market is None, "--market is for focus mode")
             Run(deepcopy(data))
             write(path, as_json(data))
             print(path)
             return
         data = read(path)
         require(data["id"] == args.run, "Run ID does not match journal filename")
-        if args.command in {"apply", "approve"}:
+        if args.command in {"apply", "approve", "resume-focus"}:
             if args.command == "apply":
                 event = read(args.event)
-                require(event.get("type") != "approve", "Use the explicit approve command")
+                require(event.get("type") not in {"approve", "resume_focus"},
+                        "Use the explicit approve or resume-focus command")
+            elif args.command == "resume-focus":
+                event = {"type": "resume_focus", "gap_id": args.gap, "reason": args.reason}
             else:
                 event = {"type": "approve", "candidate": args.candidate, "action": args.action, "actor": "user",
                          "scope": args.scope, "user_message_ref": args.user_message_ref}
@@ -171,6 +230,9 @@ def main():
                                 "execution_status": execution_status(c)} for c in run.candidates.values()],
                 "decision_log": run.decision_log, "failure_log": run.failure_log,
             }
+            if run.focus and not selected:
+                payload.update(focus=run.focus, focus_sessions=run.focus_sessions,
+                               session_web_calls=run.session_web_calls, web_by_phase=run.web_by_phase)
             print(as_json(payload), end="")
         elif args.command == "report":
             content = report(run)

@@ -6,7 +6,7 @@ license: MIT
 
 # decision-gate
 
-[공통 실행 규칙](../../../workflows/protocol.md), [이벤트 계약](../../../workflows/events.md), [보존한 v1.0 스킬](../../../vendor/pdh-v1.0.0/skills/decision-gate/SKILL.md)을 읽는다. 원본 스킬이 지정한 MIT 참조 절차를 재사용한다. 정지 조건과 상태 전이는 v1.1 공통 규칙 및 CLI를 따른다.
+[공통 실행 규칙](../../../workflows/protocol.md), [이벤트 계약](../../../workflows/events.md), [보존한 v1.0 스킬](../../../vendor/pdh-v1.0.0/skills/decision-gate/SKILL.md)을 읽는다. 원본 스킬이 지정한 MIT 참조 절차를 재사용한다. 정지 조건과 상태 전이는 저장소 공통 규칙 및 CLI를 따른다.
 
 원본 인터뷰 종합과 feasibility 절차를 실행한다. `result`에 원자료, 표본, 관찰 근거와 기준 digest를 기록한다. 통과한 중요 가설 및 기능에 한해 `build_ready`를 검토한다. 검증 결과에 따른 HOLD, PIVOT, STOP은 `validation_decision`으로 기록한다. 실제 개발·배포는 별도 사용자 승인으로 기록한다.
 

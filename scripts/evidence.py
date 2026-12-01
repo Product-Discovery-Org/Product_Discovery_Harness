@@ -60,7 +60,8 @@ LEVEL_BY_KIND = {
 
 
 def validate_row(row, assumptions):
-    require(isinstance(row, dict) and set(row) == FIELDS, "Evidence row fields differ from schema")
+    require(isinstance(row, dict) and FIELDS <= set(row) <= FIELDS | {"observed_month"},
+            "Evidence row fields differ from schema")
     require(identifier(row["id"]), "Invalid evidence ID")
     for key in ("locator", "observation", "limitations"):
         require(known(row[key]), f"Evidence requires {key}")
@@ -72,6 +73,11 @@ def validate_row(row, assumptions):
         if row[key] is not None:
             require(isinstance(row[key], str) and date.fromisoformat(row[key]).isoformat() == row[key],
                     f"{key} must be an ISO date or null")
+    month = row.get("observed_month")
+    if month is not None:
+        require(row["observed_at"] is None and isinstance(month, str) and
+                re.fullmatch(r"\d{4}-\d{2}", month) and date.fromisoformat(f"{month}-01"),
+                "Use YYYY-MM for an observation known only to the month")
     if row["url"] is not None:
         require(isinstance(row["url"], str), "Evidence URL must be a string or null")
         url = urlsplit(row["url"])
@@ -92,7 +98,7 @@ def validate_row(row, assumptions):
         require(row["accessed_at"] and known(row["independent_group"]),
                 "Accessed evidence requires an access date and origin group")
     if row["level"] >= 2 and row["kind"] == "public_experience":
-        require(row["observed_at"] and known(row["segment"]),
+        require((row["observed_at"] or month) and known(row["segment"]),
                 "Problem evidence requires observation date and segment")
 
 
@@ -113,7 +119,7 @@ def problem_rows(ledger, ids, hypothesis, segment):
     rows = usable_rows(ledger, ids)
     require(all(row["level"] >= 2 and row["kind"] in {"public_experience", "customer_interview",
                                                       "observed_workaround"} and
-                row["current_status"] == "current" and row["observed_at"] and
+                row["current_status"] == "current" and (row["observed_at"] or row.get("observed_month")) and
                 known(row["segment"]) and normalized(row["segment"]) == normalized(segment) and
                 hypothesis in row["hypothesis_ids"] for row in rows),
             "Problem evidence must be current, dated customer experience for this claim and segment")

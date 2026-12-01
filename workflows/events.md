@@ -2,6 +2,8 @@
 
 `state/<run>.json` 형식은 `schema`("1.1"), `id`, `mode`(auto/manual), `budget`, `created_at`, `events`다. `init`이 예산을 스냅샷으로 고정한다. 이벤트는 성공할 때만 순서대로 누적된다. CLI가 UTC 시각을 넣고, 파일 잠금과 원자적 교체를 사용한다. `check`는 이벤트를 처음부터 재생한다. 전체 예제는 [고정 테스트 이벤트](../tests/fixture_data.py)에 있다.
 
+집중 모드의 일지는 `schema: "1.2"`, `mode: "focus"`와 해당 실행의 시장·세션 수·분류별 예산을 담은 `focus`를 추가한다. 기존 1.1 일지는 그대로 재생한다.
+
 이벤트 파일은 JSON 객체로 작성한다. `type` 이외의 데이터는 아래 표를 따른다. 후보 이벤트에는 `candidate` ID를 넣는다. `at`은 CLI가 생성한다. `approve` 이벤트는 승인 전용 명령으로 기록한다.
 
 | 이벤트 | 데이터 |
@@ -17,7 +19,8 @@
 | `disposition` | outcome(HOLD/PARKED/STOP), code, reason, evidence_ids. 코드는 insufficient_evidence, founder_fit, fatal_constraint, domestic_task_solved, valid_falsification, out_of_scope, budget. |
 | `reinforce`, `reopen` | 각각 gap과 target, 또는 reason. 보강 이후 신규 독립 원문을 ledger에 추가한 뒤 reopen을 제출한다. |
 | `invalidate` | id, reason. 무효화된 행을 보존하고 후속 Gate를 다시 HOLD로 둔다. |
-| `finish` | reason(shortlist_cap, inventory_exhausted, round_budget, web_budget, event_budget, time_budget). 프로그램이 종료 조건을 확인한다. |
+| `finish` | reason(shortlist_cap, inventory_exhausted, round_budget, web_budget, event_budget, time_budget, 집중 모드의 focus_review). 프로그램이 종료 조건을 확인한다. |
+| `focus_gap` | 집중 실행 후속 검증. id, hypothesis_id, kind(competition/customer/counterevidence/access), question, method, advance_if, hold_if, evidence_ids, 필요하면 evidence_only test_id. |
 | `failure` | id, observed_issue, reproduction, consequence, corrective_action. |
 | `plan` | brief 객체. locator, journey, features(ID→기능 설명, 최대 3개), excluded 배열, evidence_ids. brief digest는 `view`에서 확인한다. |
 | `lock_test` | test_id, scope(product/evidence_only), card. card 키는 segment, recruitment, n_min, denominator, exclusions, duration, metric, metric_kind(problem_behavior/product_behavior/payment/repeat_use), success_min, failure_max, success_rule, failure_rule, stop, validity, owner, method, cost_krw, contact_required, hypothesis_ids, feature_ids다. 측정값이 높을수록 좋은 기준으로 정규화한다. |
@@ -28,6 +31,8 @@
 
 체크 객체는 `status`, `rationale`, `evidence_ids`를 가진다. G3와 Shortlist 키는 `config/policy.json`을 따른다. audit review 키는 original_access, version_recency, independence_duplicates, current_resolution, competitor_job_coverage, demand_scope, score_traceability, counter_evidence_unknowns, access_solo다. PASS에는 실제 원문 Evidence ID가 필요하다.
 
+집중 모드의 `reserve_web`은 `phase`(landscape/competition/customer/followup)를 받는다. `competition`에는 `critical_channels`(web, manual 및 과업별 필수 채널)와 `critical_unknowns`(미확인 중요 정보 배열)를 추가한다. 후속 입력의 채널을 기존 기록 위에 반영하고 경쟁군 목록은 전체 스냅샷으로 갱신한다. 보류 세션은 `resume-focus RUN --gap ID --reason REASON`으로 이어간다. [집중 탐색 예시](focus.md)
+
 ## Ledger 행
 
 | 필드 | 형식 |
@@ -35,6 +40,7 @@
 | id | 후보에서 유일한 Evidence ID |
 | url, locator | HTTP(S) 원문 URL 또는 null, 구체적인 원문 위치 또는 로컬 원자료·행 |
 | observed_at, accessed_at | ISO 날짜 또는 null |
+| observed_month | 선택값. 정확한 날짜 없이 관찰 월만 알면 YYYY-MM으로 보관한다. 이때 observed_at은 null이다. 시작 이후의 고객 실험 결과에는 관찰 일자가 필요하다. |
 | segment, observation | 관찰 대상 고객군 또는 미확인, 관찰 사실 |
 | level, hypothesis_ids | E0–E5를 정수 0–5로 표현, 가설 ID 배열 |
 | limitations, counter_evidence_ids | 출처 한계, 반례 Evidence ID 배열 |
