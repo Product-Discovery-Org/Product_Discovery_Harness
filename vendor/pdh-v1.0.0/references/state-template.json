@@ -1,0 +1,37 @@
+{
+  "project_id": "unstarted",
+  "stage": "market-scanner",
+  "status": "READY",
+  "configuration": {
+    "market": "Korean B2C",
+    "solo": true,
+    "build_weeks": null,
+    "budget": null
+  },
+  "evidence": [],
+  "assumptions": [],
+  "decisions": [],
+  "failures": [],
+  "review_count": 0,
+  "hard_gates": {
+    "customer": null,
+    "problem": null,
+    "access": null,
+    "solo_feasibility": null,
+    "constraints_clear": null
+  },
+  "human_approvals": {
+    "market": false,
+    "opportunity": false,
+    "brief": false,
+    "build": false
+  },
+  "brief": {
+    "core_journeys": 0,
+    "features": [],
+    "scope_locked": false
+  },
+  "experiments": [],
+  "recommendation": "HOLD",
+  "revision": null
+}

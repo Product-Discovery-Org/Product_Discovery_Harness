@@ -1,0 +1,255 @@
+{
+  "checked_on": "2026-12-01",
+  "sources": [
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "LICENSE",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/LICENSE",
+      "license": "MIT",
+      "sha256": "9d7ca7e0934e84cd6d5ba3db51e43d5aed04b93a153ef2ba81e84b44c2f554b9",
+      "bundled_path": "references/upstream/forjd/LICENSE",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-interview-synthesis/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-interview-synthesis/SKILL.md",
+      "license": "MIT",
+      "sha256": "3ab9b72ebe82478f0a3a67f7bc719e57a71370f22f287254274dcbb6941dc2f1",
+      "bundled_path": "references/upstream/forjd/startup-interview-synthesis.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-problem-grilling/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-problem-grilling/SKILL.md",
+      "license": "MIT",
+      "sha256": "c26d13036aee67f6038f4c3ed30e65a10560b37780112ffbd68f44aee38f2427",
+      "bundled_path": "references/upstream/forjd/startup-problem-grilling.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-problem-inventory/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-problem-inventory/SKILL.md",
+      "license": "MIT",
+      "sha256": "b92bef65b416050719d2d598d43959036d50785daae2bac51101bc14e8246396",
+      "bundled_path": "references/upstream/forjd/startup-problem-inventory.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-problem-ledger/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-problem-ledger/SKILL.md",
+      "license": "MIT",
+      "sha256": "68989ffec63fc36837a7cb7f4e150a5805647738f46c6ea39a59a7ca3edc227c",
+      "bundled_path": "references/upstream/forjd/startup-problem-ledger.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-v1-feasibility/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-v1-feasibility/SKILL.md",
+      "license": "MIT",
+      "sha256": "0ca2b2626834868f625fba842f16ce59574244b37b22cee0499b1c30bd2496e1",
+      "bundled_path": "references/upstream/forjd/startup-v1-feasibility.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "forjd/startup-ideation-skills",
+      "commit": "fe3f1543097c771724008a008dcc68734a7106d9",
+      "path": "skills/startup-validation-test-designer/SKILL.md",
+      "url": "https://github.com/forjd/startup-ideation-skills/blob/fe3f1543097c771724008a008dcc68734a7106d9/skills/startup-validation-test-designer/SKILL.md",
+      "license": "MIT",
+      "sha256": "d4632d6e9736cfa104e15b4d974856632ae93a874300e162f5d7e97b7cacef22",
+      "bundled_path": "references/upstream/forjd/startup-validation-test-designer.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "LICENSE",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/LICENSE",
+      "license": "MIT",
+      "sha256": "a2c922f9b81b4f40347ddfa79c38eda0f1278b5a6d108bd4099b4da254c774ee",
+      "bundled_path": "references/upstream/phuryn/LICENSE",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/identify-assumptions-new/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/identify-assumptions-new/SKILL.md",
+      "license": "MIT",
+      "sha256": "962b1e0c01e45ceb930e4d806c0ffb05e36cf25dcfef5497e7828d89d6ae474b",
+      "bundled_path": "references/upstream/phuryn/identify-assumptions-new.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/prioritize-assumptions/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/prioritize-assumptions/SKILL.md",
+      "license": "MIT",
+      "sha256": "18160a0138c788790c9dd22995ffdcfac485c1f0599c170d8668678e59766073",
+      "bundled_path": "references/upstream/phuryn/prioritize-assumptions.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/brainstorm-experiments-new/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/brainstorm-experiments-new/SKILL.md",
+      "license": "MIT",
+      "sha256": "fe66d9ba76cf6b0e156298c88f752d8e1e62549fe77a7c01c0a74d8679da9334",
+      "bundled_path": "references/upstream/phuryn/brainstorm-experiments-new.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/opportunity-solution-tree/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/opportunity-solution-tree/SKILL.md",
+      "license": "MIT",
+      "sha256": "6b23e44a5ace86aa20d64cc130322265ace6a53a29831cc403b974098a379bcc",
+      "bundled_path": "references/upstream/phuryn/opportunity-solution-tree.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/interview-script/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/interview-script/SKILL.md",
+      "license": "MIT",
+      "sha256": "892ca53da9852d4e6516d2305f0c0eb2db370bf39693c6c6797154b44bec9b4c",
+      "bundled_path": "references/upstream/phuryn/interview-script.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-product-discovery/skills/summarize-interview/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-product-discovery/skills/summarize-interview/SKILL.md",
+      "license": "MIT",
+      "sha256": "5a2a0c8257f5e2f7ef098d4531acbbcd3087bb07bb87d4cabfe1a97ef1ad037c",
+      "bundled_path": "references/upstream/phuryn/summarize-interview.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "phuryn/pm-skills",
+      "commit": "9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef",
+      "path": "pm-market-research/skills/competitor-analysis/SKILL.md",
+      "url": "https://github.com/phuryn/pm-skills/blob/9af7bfd0bc47fdad43c2eaa7a43cd13918e7aaef/pm-market-research/skills/competitor-analysis/SKILL.md",
+      "license": "MIT",
+      "sha256": "8e627fc7fba96f223ad9f8fd23c6033a429cc28f9e9ce2d672854c6851810c2b",
+      "bundled_path": "references/upstream/phuryn/competitor-analysis.md",
+      "treatment": "unmodified MIT source reused via stage adapters"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "LICENSE",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/LICENSE",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "e66c269d4819aaab34b49ef5220c4ddab6756f21bb5180761a4eb8561f2b7bbd",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "skills/market-landscape-scan/SKILL.md",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/market-landscape-scan/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "aa1f7c745c9c17260315f148a55766bab4c949beb061106c4abf6d1d2945a689",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "skills/voice-of-customer-miner/SKILL.md",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/voice-of-customer-miner/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "83ff730d8b73a8d5e02b9c60fa8d53cc65a603b18e4b2db5d96bb8363d0c9b31",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "skills/competitive-research-snapshot/SKILL.md",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/competitive-research-snapshot/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "d02d6c352b398e25493bd42af2f7d3ef1813ac14efe4a3e83434de2a585ac79e",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "skills/discovery-process/SKILL.md",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/discovery-process/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "6c9b1594f184acab4a727e7638d99fada62ffede08a1845cf268d8b3ac90f6e5",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "path": "skills/pol-probe/SKILL.md",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/pol-probe/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "1f651d2e2534071f3d85ea4120b5dfa404b831c6ab83a44dbbf09c181f997493",
+      "bundled_path": null,
+      "treatment": "comparison only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "path": "skills/autonomous-investigation/SKILL.md",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/autonomous-investigation/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "2aa342346a9a9591e660a6513c290ecec761a16092a9e68871f01f3c8cf74751",
+      "bundled_path": null,
+      "treatment": "dependency/example inspection only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "path": "skills/intelligence-collection-disciplines/SKILL.md",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/intelligence-collection-disciplines/SKILL.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "bc247b338e4a6c3b02915323055dd1c404c7704c82e564c14e481718b3f59c5e",
+      "bundled_path": null,
+      "treatment": "dependency/example inspection only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "path": "skills/market-landscape-scan/examples/sample.md",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/market-landscape-scan/examples/sample.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "3c10547335fe93cc9d3cc12b8ec1efef2eab1129ae50bf942e296dfcf22518d1",
+      "bundled_path": null,
+      "treatment": "dependency/example inspection only; not bundled or translated"
+    },
+    {
+      "repository": "deanpeters/Product-Manager-Skills",
+      "path": "skills/voice-of-customer-miner/examples/sample.md",
+      "commit": "476ae12917b8e77609eb956bcc2203a4e4ec857d",
+      "url": "https://github.com/deanpeters/Product-Manager-Skills/blob/476ae12917b8e77609eb956bcc2203a4e4ec857d/skills/voice-of-customer-miner/examples/sample.md",
+      "license": "CC-BY-NC-SA-4.0",
+      "sha256": "d927fcc463a1e4c995a570e1b290f64b020791460a407af043e3b1d57843f84c",
+      "bundled_path": null,
+      "treatment": "dependency/example inspection only; not bundled or translated"
+    }
+  ]
+}

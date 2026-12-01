@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.DS_Store
+/state/*
+!/state/README.md
+/reports/runs/
+/research/raw/
+/config/founder.local.json
+/candidates/runs/

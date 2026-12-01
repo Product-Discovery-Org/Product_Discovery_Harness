@@ -1,0 +1,11 @@
+{
+  "max_rounds": 3,
+  "min_candidates_per_round": 5,
+  "max_candidates_per_round": 8,
+  "max_candidates": 24,
+  "max_reinforcements_per_candidate": 1,
+  "max_web_calls": 150,
+  "max_events": 600,
+  "max_elapsed_minutes": 240,
+  "max_shortlist": 2
+}

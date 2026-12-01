@@ -1,0 +1,6 @@
+# Opportunity comparison
+The cached conversation's score widget did not expose numerical weights. Preserve its six dimensions without claiming to recover missing values. For v1.0 packaging use these explicit implementation weights: pain 20, demand evidence 25, UX improvement 15, customer access 15, solo development/operations 15, monetization 10 (100 total). This allocation is an implementation default, not a prior confirmed decision.
+
+Rate each known dimension 0–5 with Evidence IDs and a concrete anchor: 0 contradicted/unworkable, 1 weak, 2 limited, 3 credible but bounded, 4 strong within tested segment, 5 strong repeated relevant evidence. Unknown = null; do not replace with zero or guessed average. Show known points / known maximum and coverage /100. Produce a total /100 only with complete coverage. Scores prioritize the next cheap test; 75 is never a BUILD gate. E0 cannot earn demand points. Monetization without payment evidence remains an assumption; do not infer revenue from waitlist signups.
+
+Apply five hard gates independently: specific customer, external problem evidence, accessible initial customers, solo implementation AND operation, no known fatal legal/technical constraint. Unknown = HOLD. Founder fit may be inspected once within access/feasibility; no extra founder stage or repeated scoring.

@@ -1,0 +1,58 @@
+# 실행 상태와 이벤트 계약
+
+`state/<run>.json` 형식은 `schema`("1.1"), `id`, `mode`(auto/manual), `budget`, `created_at`, `events`다. `init`이 예산을 스냅샷으로 고정한다. 이벤트는 성공할 때만 순서대로 누적된다. CLI가 UTC 시각을 넣고, 파일 잠금과 원자적 교체를 사용한다. `check`는 이벤트를 처음부터 재생한다. 전체 예제는 [고정 테스트 이벤트](../tests/fixture_data.py)에 있다.
+
+이벤트 파일은 JSON 객체로 작성한다. `type` 이외의 데이터는 아래 표를 따른다. 후보 이벤트에는 `candidate` ID를 넣는다. `at`은 CLI가 생성한다. `approve` 이벤트는 승인 전용 명령으로 기록한다.
+
+| 이벤트 | 데이터 |
+|---|---|
+| `add_round` | `candidates` 배열. 각 행은 id, market_key, name, segment, job, founder_fit(PASS/HOLD/FAIL), founder_fit_rationale, access_route. 기본 후보 수 미만이면 exhausted_reason을 기록해 추가 라운드를 닫는다. |
+| `reserve_web` | count, purpose. 검색어·URL 등 입력 항목 수를 차감한다. 마지막 호출의 결과는 후속 단계에 반영할 수 있다. |
+| `assumption` | item 객체. id, claim, category, impact, uncertainty, evidence_ids, cheapest_test, status, critical(boolean). |
+| `evidence` | rows 배열. 아래 Ledger 필드 사용. 재인용은 원문·그룹으로 연결한다. |
+| `competition` | channels 객체의 키는 policy.json의 국내 8채널. 각 값은 query, finding, outcome(found/no_match/inaccessible), evidence_ids. domestic, foreign 배열은 name, customer, job, features, price_bm, launch, update, reviews_usage, complaints_resolution, advantage, coverage(full/partial/none/unknown), evidence_ids를 포함한다. foreign은 korean_usage, korean_access도 포함한다. domestic이 비면 no_domestic_reason이 필요하며 G1은 HOLD다. |
+| `mine` | problem, hypothesis_id, problem_ids, actual_workaround, workaround_ids. |
+| `evaluate` | scores, hard_gates, priority_assumptions(1~3개 ID). scores의 각 값은 null 또는 rating(0~5), anchor, evidence_ids 객체. hard_gates의 각 값은 아래 체크 형식. |
+| `audit` | basis(평가 fingerprint), context(same_context/separate_context), review_locator, unknowns 배열, counter_evidence_ids, critical_blockers 배열, review와 checks 객체. 통과 시 report는 policy.json의 아홉 필드이며 각 항목은 text, evidence_ids를 가진다. |
+| `disposition` | outcome(HOLD/PARKED/STOP), code, reason, evidence_ids. 코드는 insufficient_evidence, founder_fit, fatal_constraint, domestic_task_solved, valid_falsification, out_of_scope, budget. |
+| `reinforce`, `reopen` | 각각 gap과 target, 또는 reason. 보강 이후 신규 독립 원문을 ledger에 추가한 뒤 reopen을 제출한다. |
+| `invalidate` | id, reason. 무효화된 행을 보존하고 후속 Gate를 다시 HOLD로 둔다. |
+| `finish` | reason(shortlist_cap, inventory_exhausted, round_budget, web_budget, event_budget, time_budget). 프로그램이 종료 조건을 확인한다. |
+| `failure` | id, observed_issue, reproduction, consequence, corrective_action. |
+| `plan` | brief 객체. locator, journey, features(ID→기능 설명, 최대 3개), excluded 배열, evidence_ids. brief digest는 `view`에서 확인한다. |
+| `lock_test` | test_id, scope(product/evidence_only), card. card 키는 segment, recruitment, n_min, denominator, exclusions, duration, metric, metric_kind(problem_behavior/product_behavior/payment/repeat_use), success_min, failure_max, success_rule, failure_rule, stop, validity, owner, method, cost_krw, contact_required, hypothesis_ids, feature_ids다. 측정값이 높을수록 좋은 기준으로 정규화한다. |
+| `start_test` | test_id, criteria_digest. 실험 실행과 해당되는 연락·유료 승인 및 사전 잠금을 확인한다. |
+| `result` | test_id, criteria_digest, sample_n, metric_value, valid, raw_locator, rationale, evidence_ids. 실제 관찰의 원자료와 관련 가설·고객군을 연결한다. |
+| `validation_decision` | recommendation(HOLD/PIVOT/STOP), rationale. PIVOT/STOP 추천에는 유효한 반증이 필요하다. |
+| `build_ready` | rationale, unresolved_critical_contradictions(빈 배열). 모든 제품 테스트·중요 가설·범위의 검증을 확인한다. |
+
+체크 객체는 `status`, `rationale`, `evidence_ids`를 가진다. G3와 Shortlist 키는 `config/policy.json`을 따른다. audit review 키는 original_access, version_recency, independence_duplicates, current_resolution, competitor_job_coverage, demand_scope, score_traceability, counter_evidence_unknowns, access_solo다. PASS에는 실제 원문 Evidence ID가 필요하다.
+
+## Ledger 행
+
+| 필드 | 형식 |
+|---|---|
+| id | 후보에서 유일한 Evidence ID |
+| url, locator | HTTP(S) 원문 URL 또는 null, 구체적인 원문 위치 또는 로컬 원자료·행 |
+| observed_at, accessed_at | ISO 날짜 또는 null |
+| segment, observation | 관찰 대상 고객군 또는 미확인, 관찰 사실 |
+| level, hypothesis_ids | E0–E5를 정수 0–5로 표현, 가설 ID 배열 |
+| limitations, counter_evidence_ids | 출처 한계, 반례 Evidence ID 배열 |
+| independent_group, product_version | 원 참여자·사건·출처 그룹, 제품 버전. 미확인은 null/unknown |
+| kind | ai_hypothesis, official, market_signal, public_experience, observed_workaround, customer_interview, product_behavior, payment, repeat_use |
+| accessed, synthetic, invalidated | 각각 원문 접근, 합성, 무효화 여부 |
+| current_status | current, resolved, unknown, not_applicable |
+| experiment_id | 시작을 기록한 해당 실험 ID 또는 null. 해당 실험의 직접 결과만 결과 판정에 사용한다. |
+
+평가 fingerprint는 유효한 원문 위치의 SHA-256 집합을 고정한다. 재평가는 새 원문 위치와 기존과 다른 그룹이 모두 있을 때만 가능하다. 증거 추가는 원 행을 덮어쓰지 않는다. 원문 접근·독립성·현재성 등 사람이 판단한 필드를 체크하므로 데이터의 진위는 실제 원문에서 감사한다.
+
+## 승인 범위
+
+`pdh.py approve RUN CANDIDATE ACTION --scope SCOPE --user-message-ref REF`
+
+- market_selection, product_selection의 scope는 후보 ID.
+- brief_approval, development는 기획 Brief의 digest.
+- customer_contact, experiment_execution, paid_experiment의 scope는 시작 전 잠긴 test ID.
+- deployment의 scope는 실제 사용자 승인에 명시된 배포 대상이다. 개발 승인이 선행한다.
+
+CLI는 GitHub 또는 ChatGPT 신원·권한 서비스 없이 동작한다. 승인 출처가 사실인지 확인할 책임은 실행자에게 있다. 로컬 파일 직접 편집 및 외부 웹 도구의 우회 호출을 OS 수준에서 차단하지 않는다.

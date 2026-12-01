@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Repository CLI for the Product Discovery Harness."""
+import argparse
+from copy import deepcopy
+from datetime import datetime, timezone
+from fcntl import flock, LOCK_EX
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from engine import CONFIG, ROOT, REPORT_FIELDS, Run, competition_queries
+from evidence import identifier, require
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    # Python's decoder permits NaN/Infinity and numbers outside float range.
+    def finite(value):
+        if isinstance(value, dict):
+            return all(finite(item) for item in value.values())
+        if isinstance(value, list):
+            return all(finite(item) for item in value)
+        return not isinstance(value, float) or math.isfinite(value)
+    require(finite(data), "Non-finite JSON number")
+    return data
+
+
+def write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def as_json(value):
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False, default=sorted) + "\n"
+
+
+def execution_status(candidate):
+    status = candidate["status"]
+    if status in {"HOLD", "PARKED", "STOP"}:
+        return status
+    if status == "ACTIVE":
+        return "READY"
+    if status == "BUILD_READY":
+        return "AWAITING_USER_DECISION"
+    stage = candidate["stage"]
+    gates = candidate["gates"]
+    if stage == "PLAN" and gates["G3"] != "PASS":
+        return "AWAITING_USER_DECISION" if candidate["hard_pass"] else "HOLD"
+    if stage == "VALIDATE" and gates["G4"] != "PASS":
+        return "AWAITING_USER_DECISION"
+    if stage == "VALIDATE" and gates["G5"] == "PASS":
+        return "WAITING_FOR_EVIDENCE"
+    return "READY"
+
+
+def report(run):
+    require(run.finished, "Close the discovery run before publishing the shortlist")
+    headings = ["서비스", "고객과 실제 문제", "국내 경쟁자와 대체재", "차별화 가설", "BM 가설",
+                "1인 개발·운영 적합성", "고객 확보 경로", "치명적 위험과 미검증 항목", "최소 검증 방법"]
+    candidates = run.shortlist()
+    lines = ["# Product Discovery Harness 조사 결과", "", f"최종 후보 {len(candidates)}개",
+             f"종료 사유 `{run.finished['reason']}`", ""]
+    if not candidates:
+        lines.append("이번 실행에서 모든 Shortlist Gate 조건을 충족한 후보가 없었습니다.")
+    for c in candidates:
+        lines.extend([f"## {c['name']}", ""])
+        references = set()
+        for title, key in zip(headings, REPORT_FIELDS):
+            item = c["report"][key]
+            ids = item["evidence_ids"]
+            references.update(ids)
+            linked = f" ({', '.join(ids)})" if ids else ""
+            lines.append(f"- **{title}** {item['text']}{linked}")
+        lines.append("")
+        for key in sorted(references):
+            row = c["ledger"][key]
+            source = f"[{row['locator']}]({row['url']})" if row["url"] else row["locator"]
+            lines.append(f"- {key} · E{row['level']} · {source}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-dir", type=Path, default=ROOT / "state")
+    sub = parser.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init")
+    init.add_argument("run")
+    init.add_argument("--mode", choices=["auto", "manual"], default="auto")
+    init.add_argument("--budget", type=Path)
+    apply = sub.add_parser("apply")
+    apply.add_argument("run")
+    apply.add_argument("event", type=Path)
+    approve = sub.add_parser("approve")
+    approve.add_argument("run")
+    approve.add_argument("candidate")
+    approve.add_argument("action")
+    approve.add_argument("--scope", required=True)
+    approve.add_argument("--user-message-ref", required=True)
+    for name in ("next", "check", "view"):
+        cmd = sub.add_parser(name)
+        cmd.add_argument("run")
+        if name == "view":
+            cmd.add_argument("--candidate")
+    out = sub.add_parser("report")
+    out.add_argument("run")
+    out.add_argument("--output", type=Path)
+    queries = sub.add_parser("queries")
+    queries.add_argument("market")
+    args = parser.parse_args()
+
+    if args.command == "queries":
+        print(as_json(competition_queries(args.market)), end="")
+        return
+    require(identifier(args.run), "Invalid run ID")
+    state_dir = args.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / f"{args.run}.json"
+    with open(state_dir / f".{args.run}.lock", "a", encoding="utf-8") as lock:
+        flock(lock, LOCK_EX)
+        if args.command == "init":
+            require(not path.exists(), "Run already exists")
+            budget = read(args.budget) if args.budget else dict(CONFIG)
+            data = {"schema": "1.1", "id": args.run, "mode": args.mode, "budget": budget,
+                    "created_at": now().isoformat(), "events": []}
+            Run(deepcopy(data))
+            write(path, as_json(data))
+            print(path)
+            return
+        data = read(path)
+        require(data["id"] == args.run, "Run ID does not match journal filename")
+        if args.command in {"apply", "approve"}:
+            if args.command == "apply":
+                event = read(args.event)
+                require(event.get("type") != "approve", "Use the explicit approve command")
+            else:
+                event = {"type": "approve", "candidate": args.candidate, "action": args.action, "actor": "user",
+                         "scope": args.scope, "user_message_ref": args.user_message_ref}
+            require("at" not in event, "The engine supplies the event timestamp")
+            event["at"] = now().isoformat()
+            data["events"].append(event)
+            run = Run(deepcopy(data))
+            write(path, as_json(data))
+            print(as_json(run.next(now())), end="")
+            return
+        run = Run(data)
+        if args.command == "next":
+            print(as_json(run.next(now())), end="")
+        elif args.command == "view":
+            selected = run.candidates[args.candidate] if args.candidate else None
+            payload = {**selected, "execution_status": execution_status(selected)} if selected else {
+                "id": data["id"], "mode": run.mode, "budget": run.budget, "web_calls": run.web_calls,
+                "rounds": run.rounds, "event_count": run.event_count, "finished": run.finished,
+                "candidates": [{**{field: c[field] for field in ("id", "name", "stage", "status", "gates",
+                                                                 "reviews", "fingerprint", "reason")},
+                                "execution_status": execution_status(c)} for c in run.candidates.values()],
+                "decision_log": run.decision_log, "failure_log": run.failure_log,
+            }
+            print(as_json(payload), end="")
+        elif args.command == "report":
+            content = report(run)
+            if args.output:
+                write(args.output, content)
+                print(args.output)
+            else:
+                print(content, end="")
+        else:
+            print(as_json({"valid": True, "events": len(data["events"]), "next": run.next(now())}), end="")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, TypeError, KeyError, AttributeError, OSError) as error:
+        raise SystemExit(f"PDH: {error}") from None

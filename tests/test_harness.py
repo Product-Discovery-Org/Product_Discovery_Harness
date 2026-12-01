@@ -1,0 +1,279 @@
+from datetime import timedelta
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from engine import POLICY, ROOT
+from evidence import Invalid
+from fixture_data import START, Fixture, alternative, candidate, mark, sample
+from pdh import report
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_domestic_audit_cannot_be_skipped(self):
+        f = Fixture().begin().source_setup()
+        with self.assertRaisesRegex(Invalid, "Blocked stage"):
+            f.audit()
+        with self.assertRaisesRegex(Invalid, "eight domestic"):
+            f.compete(channels={})
+
+    def test_foreign_existence_alone_is_not_a_disposition(self):
+        f = Fixture().begin().source_setup()
+        f.compete(foreign=[alternative(name="Overseas fixture", korean_usage=None, korean_access=None)])
+        with self.assertRaisesRegex(Invalid, "overseas competitors"):
+            f.event("disposition", outcome="STOP", code="foreign_competitor",
+                    reason="Only overseas products exist", evidence_ids=["competitor"])
+
+    def test_founder_fit_hold_or_fail_prevents_shortlist(self):
+        for status in ("HOLD", "FAIL"):
+            with self.subTest(status=status):
+                f = Fixture().begin([candidate(founder_fit=status)]).shortlist()
+                self.assertEqual([], f.run().shortlist())
+                self.assertEqual("HOLD", f.run().candidates["fixture"]["status"])
+
+    def test_single_problem_observation_is_insufficient(self):
+        f = Fixture().begin().source_setup()
+        f.compete()
+        with self.assertRaisesRegex(Invalid, "At least two independent"):
+            f.mine(problem_ids=["p1"])
+
+    def test_unaccessed_synthetic_invalidated_and_resolved_cannot_support_current_problem(self):
+        for changes, message in (({"accessed": False}, "Unaccessed"), ({"synthetic": True}, "Unaccessed"),
+                                 ({"invalidated": True}, "Unaccessed"),
+                                 ({"current_status": "resolved"}, "must be current"),
+                                 ({"current_status": "unknown"}, "must be current")):
+            with self.subTest(changes=changes):
+                f = Fixture().begin().source_setup(rows=[
+                    sample("p1"), sample("p2", **changes), sample("competitor", kind="official", level=1)])
+                f.compete()
+                with self.assertRaisesRegex(Invalid, message):
+                    f.mine()
+
+    def test_duplicate_original_url_or_group_is_not_counted_again(self):
+        for changes in ({"url": "https://example.invalid/p1?utm_source=share#ref"},
+                        {"independent_group": " P1 "}):
+            with self.subTest(changes=changes):
+                f = Fixture().begin().source_setup(rows=[
+                    sample("p1"), sample("p2", **changes), sample("competitor", kind="official", level=1)])
+                f.compete()
+                with self.assertRaisesRegex(Invalid, "Duplicate original"):
+                    f.mine()
+
+    def test_scores_need_real_evidence_and_unknowns_remain_null(self):
+        f = Fixture().begin().source_setup()
+        f.compete()
+        f.mine()
+        scores = dict.fromkeys(POLICY["weights"])
+        for value in (0, {"rating": 5, "anchor": "Fixture rating", "evidence_ids": []},
+                      {"rating": 0, "anchor": "unknown", "evidence_ids": ["p1"]}):
+            with self.subTest(value=value), self.assertRaises(Invalid):
+                f.evaluate(scores={**scores, "pain": value})
+        c = f.evaluate().candidates["fixture"]
+        self.assertEqual({"known_points": 0, "coverage": 0, "total": None}, c["score"])
+
+    def test_unknown_hard_gate_blocks_planning_despite_shortlist(self):
+        f = Fixture().begin().source_setup()
+        f.compete()
+        f.mine()
+        gates = mark(POLICY["hard_gates"])
+        gates["no_fatal_constraint"] = {"status": "HOLD", "rationale": "Unconfirmed", "evidence_ids": []}
+        f.evaluate(hard_gates=gates)
+        f.audit()
+        f.add("finish", reason="inventory_exhausted")
+        self.assertEqual("HOLD", f.run().candidates["fixture"]["gates"]["G3"])
+        with self.assertRaisesRegex(Invalid, "G3 HOLD"):
+            f.plan()
+        with self.assertRaisesRegex(Invalid, "hard gates"):
+            f.approve("product_selection", "fixture")
+
+    def test_reinforcement_requires_a_new_independent_origin_and_is_bounded(self):
+        f = Fixture().begin().source_setup()
+        f.compete()
+        f.mine()
+        f.evaluate()
+        f.audit(critical_blockers=["Fixed research gap"])
+        f.event("reinforce", gap="Research gap", target="Another independent source")
+        with self.assertRaisesRegex(Invalid, "one targeted reinforcement"):
+            f.event("reinforce", gap="Research gap", target="Third source")
+        f.event("evidence", rows=[sample("repeat", independent_group="p1")])
+        with self.assertRaisesRegex(Invalid, "new independent"):
+            f.event("reopen", reason="Same person in another forum")
+        f.event("evidence", rows=[sample("fresh")])
+        f.event("reopen", reason="New independent report")
+        f.compete()
+        f.mine(problem_ids=["p1", "fresh"])
+        c = f.evaluate().candidates["fixture"]
+        self.assertEqual(2, c["reviews"])
+        with self.assertRaisesRegex(Invalid, "Blocked stage"):
+            f.evaluate()
+
+    def test_review_rejects_changed_ledger_without_evaluation(self):
+        f = Fixture().begin().source_setup()
+        f.compete()
+        f.mine()
+        f.evaluate()
+        f.event("evidence", rows=[sample("fresh")])
+        with self.assertRaisesRegex(Invalid, "current evaluated evidence fingerprint"):
+            f.audit()
+
+    def test_same_candidate_key_cannot_reenter_a_new_round(self):
+        f = Fixture(min_candidates_per_round=1).begin()
+        f.event("disposition", outcome="PARKED", code="out_of_scope", reason="Fixture exclusion",
+                evidence_ids=[])
+        with self.assertRaisesRegex(Invalid, "Same market"):
+            f.add("add_round", candidates=[candidate("renamed", market_key=" FIXTURE ")])
+
+    def test_candidate_round_web_event_and_time_budgets(self):
+        with self.assertRaisesRegex(Invalid, "Candidate budget"):
+            Fixture().add("add_round", candidates=[candidate(f"c{i}") for i in range(9)])
+        f = Fixture(max_rounds=1, min_candidates_per_round=1).begin()
+        f.event("disposition", outcome="HOLD", code="budget", reason="fixture limit", evidence_ids=[])
+        with self.assertRaisesRegex(Invalid, "Round budget"):
+            f.add("add_round", candidates=[candidate("new")])
+        f = Fixture(max_web_calls=1)
+        f.add("reserve_web", count=1, purpose="Fixture request")
+        with self.assertRaisesRegex(Invalid, "Web budget exceeded"):
+            f.add("reserve_web", count=1, purpose="Overspend")
+        self.assertEqual("web_budget", f.run().next(START)["reason"])
+        f = Fixture(max_events=1).begin()
+        with self.assertRaisesRegex(Invalid, "Event budget"):
+            f.source_setup()
+        self.assertEqual("event_budget", f.run().next(START)["reason"])
+        self.assertEqual("time_budget", Fixture().run().next(START + timedelta(days=1))["reason"])
+
+    def test_shortlist_can_end_with_zero_or_one_and_stops_at_two(self):
+        for count in range(3):
+            with self.subTest(count=count):
+                members = [candidate(f"c{i}") for i in range(count)]
+                f = Fixture().begin(members)
+                for member in members:
+                    f.shortlist(member["id"])
+                if count == 2:
+                    with self.assertRaisesRegex(Invalid, "shortlist cap"):
+                        f.add("reserve_web", count=1, purpose="Unneeded search")
+                finish = "shortlist_cap" if count == 2 else "inventory_exhausted"
+                run = f.add("finish", reason=finish)
+                self.assertEqual(count, len(run.shortlist()))
+                self.assertIn(f"최종 후보 {count}개", report(run))
+
+    def test_manual_mode_requires_user_market_selection(self):
+        f = Fixture(mode="manual").begin().source_setup()
+        f.compete()
+        self.assertEqual("market_selection", f.run().next(START)["task"])
+        with self.assertRaisesRegex(Invalid, "G1 HOLD"):
+            f.mine()
+        f.approve("market_selection", "fixture")
+        f.mine()
+
+    def test_job_management_initial_stage_exposes_domestic_regression_queries(self):
+        f = Fixture().begin([candidate(name="취업 관리")])
+        task = f.run().next(START)
+        self.assertEqual("competition", task["task"])
+        self.assertEqual(set(POLICY["domestic_channels"]), set(task["initial_queries"]))
+        text = " ".join(query for rows in task["initial_queries"].values() for query in rows)
+        for name in ("Jobopus", "직행", "무료 노션", "AI면접튜터", "꼬꼬면", "DevFit"):
+            self.assertIn(name, text)
+
+
+class ValidationTests(unittest.TestCase):
+    def selected(self):
+        f = Fixture().begin().shortlist()
+        f.add("finish", reason="inventory_exhausted")
+        return f
+
+    def planned(self):
+        f = self.selected()
+        f.approve("product_selection", "fixture")
+        c = f.plan().candidates["fixture"]
+        f.approve("brief_approval", c["brief"]["digest"])
+        return f
+
+    def started(self):
+        f = self.planned()
+        f.lock()
+        f.approve("experiment_execution", "t1")
+        f.start()
+        return f
+
+    def test_autonomous_delegation_cannot_approve_product_or_external_action(self):
+        f = self.selected()
+        with self.assertRaisesRegex(Invalid, "Explicit, scoped user approval"):
+            f.approve("product_selection", "fixture", actor="agent")
+        with self.assertRaisesRegex(Invalid, "candidate ID"):
+            f.approve("product_selection", "another")
+        with self.assertRaisesRegex(Invalid, "locked test"):
+            f.approve("customer_contact", "not-a-test")
+
+    def test_contact_and_paid_test_need_own_approval(self):
+        f = self.planned()
+        f.lock(cost_krw=1000, contact_required=True)
+        f.approve("experiment_execution", "t1")
+        with self.assertRaisesRegex(Invalid, "customer contact"):
+            f.start()
+        f.approve("customer_contact", "t1")
+        with self.assertRaisesRegex(Invalid, "paid experiment"):
+            f.start()
+        f.approve("paid_experiment", "t1")
+        f.start()
+
+    def test_locked_criteria_cannot_change_after_test_starts(self):
+        f = self.started()
+        with self.assertRaisesRegex(Invalid, "Test criteria are locked"):
+            f.lock(success_min=0.5)
+        with self.assertRaisesRegex(Invalid, "original criteria"):
+            f.result(criteria_digest="different")
+
+    def test_public_signals_cannot_make_build_ready(self):
+        f = self.started()
+        c = f.result(evidence_ids=["p1", "p2"]).candidates["fixture"]
+        self.assertEqual("HOLD", c["tests"]["t1"]["result"]["outcome"])
+        with self.assertRaisesRegex(Invalid, "real customer tests"):
+            f.event("build_ready", rationale="Fixture", unresolved_critical_contradictions=[])
+        with self.assertRaisesRegex(Invalid, "BUILD_READY"):
+            f.approve("development", c["brief"]["digest"])
+
+    def test_other_direct_data_does_not_validate_this_test(self):
+        f = self.started()
+        f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4)])
+        c = f.result().candidates["fixture"]
+        self.assertEqual("HOLD", c["tests"]["t1"]["result"]["outcome"])
+
+    def test_pivot_requires_valid_falsification(self):
+        f = self.started()
+        f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4, experiment_id="t1")])
+        f.result(metric_value=0.2)
+        result = f.event("validation_decision", recommendation="PIVOT", rationale="Fixture falsification")
+        self.assertEqual("FAIL", result.candidates["fixture"]["gates"]["G6"])
+        self.assertEqual("PIVOT", result.decision_log[-1]["recommendation"])
+
+    def test_full_path_with_fixture_direct_behavior_and_separate_development_approval(self):
+        f = self.started()
+        f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4, experiment_id="t1")])
+        c = f.result().candidates["fixture"]
+        f.event("build_ready", rationale="Fixture", unresolved_critical_contradictions=[])
+        self.assertEqual("BUILD_READY", f.run().candidates["fixture"]["status"])
+        with self.assertRaisesRegex(Invalid, "approved development"):
+            f.approve("deployment", "staging")
+        f.approve("development", c["brief"]["digest"])
+        f.approve("deployment", "staging")
+
+
+class CliTests(unittest.TestCase):
+    def test_cli_resume_checks_and_zero_candidate_report(self):
+        with TemporaryDirectory() as directory:
+            command = [sys.executable, str(ROOT / "scripts/pdh.py"), "--state-dir", directory]
+
+            def cli(*args):
+                return subprocess.run(command + list(args), cwd=ROOT, capture_output=True, text=True)
+
+            self.assertEqual(0, cli("init", "zero").returncode)
+            self.assertEqual("scan", json.loads(cli("next", "zero").stdout)["task"])
+            self.assertEqual(0, cli("apply", "zero", "tests/fixtures/empty-round.json").returncode)
+            self.assertNotEqual(0, cli("apply", "zero", "tests/fixtures/empty-round.json").returncode)
+            self.assertEqual(0, cli("apply", "zero", "tests/fixtures/finish-inventory.json").returncode)
+            self.assertEqual(2, json.loads(cli("check", "zero").stdout)["events"])
+            self.assertIn("최종 후보 0개", cli("report", "zero").stdout)

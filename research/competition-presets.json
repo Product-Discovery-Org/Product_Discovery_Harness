@@ -1,0 +1,15 @@
+[
+  {
+    "aliases": ["취업 관리", "취업 관리 시장", "채용 지원 관리", "job-application-management"],
+    "initial_queries": {
+      "web": ["Jobopus 지원 현황 취업 관리", "직행 채용 지원 현황 취업 기록", "캐치 AI면접튜터 취업 면접", "꼬꼬면 DevFit 개발자 AI 면접"],
+      "app_store": ["한국 App Store 취업 지원 관리 면접 준비"],
+      "google_play": ["Google Play 한국 취업 지원 현황 채용 일정 면접"],
+      "platform_features": ["사람인 잡코리아 원티드 지원 현황 일정 서비스"],
+      "indie": ["개인 개발 취준 지원 관리 사이드 프로젝트"],
+      "community": ["취준 커뮤니티 지원 공고 트래커 서비스 후기"],
+      "manual": ["무료 노션 취업 지원 관리 템플릿", "엑셀 카카오톡 취준 일정 관리"],
+      "professional_offline": ["대학 취업센터 면접 코칭 지원서 관리 취업 컨설팅"]
+    }
+  }
+]

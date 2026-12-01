@@ -1,0 +1,10 @@
+{
+  "market": "한국 B2C",
+  "constraints": ["1인 개발·운영", "낮은 초기 투자 비용", "기존 경쟁 시장 허용", "고객 문제와 경쟁력 우선"],
+  "familiar_domains": [],
+  "deprioritize_without_specific_evidence": [],
+  "verified_customer_networks": [],
+  "cash_budget_krw": null,
+  "build_time_weeks": null,
+  "adjacent_markets_allowed": true
+}

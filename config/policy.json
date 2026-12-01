@@ -1,0 +1,7 @@
+{
+  "weights": {"pain": 20, "demand": 25, "ux": 15, "access": 15, "solo": 15, "monetization": 10},
+  "hard_gates": ["specific_customer", "external_problem", "customer_access", "solo_feasible", "no_fatal_constraint"],
+  "shortlist_checks": ["founder_fit", "domestic_competition", "independent_problem", "specific_job", "actual_workaround", "differentiation_hypothesis", "customer_access", "solo_feasible", "low_cost_validation"],
+  "domestic_channels": ["web", "app_store", "google_play", "platform_features", "indie", "community", "manual", "professional_offline"],
+  "report_fields": ["one_liner", "customer_problem", "domestic_alternatives", "differentiation_hypothesis", "bm_hypothesis", "solo_feasibility", "acquisition", "risks_unknowns", "minimum_validation"]
+}

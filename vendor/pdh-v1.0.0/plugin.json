@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "product-discovery-harness",
+  "version": "1.0.0",
+  "description": "Evidence-first product discovery for Korean B2C solo developers.",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Product Discovery Harness",
+        "shortDescription": "한국 B2C 1인 개발자를 위한 근거 중심 제품 발굴과 검증",
+        "longDescription": "시장 조사부터 실제 검증 결과에 따른 개발 판단까지 6개 단계와 4개 기록을 관리합니다.",
+        "developerName": "Product Discovery Harness contributors",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "PDH /status — 현재 단계와 필요한 근거를 알려줘.",
+          "PDH /new — 한국 B2C 제품 탐색을 시작하자."
+        ]
+      }
+    }
+  }
+}
