@@ -81,6 +81,11 @@ class MarketTreeTests(unittest.TestCase):
         self.write_run("second", pilot)
         self.assertEqual("await_result", self.tree()["branches"][1]["followups"][1]["task"])
 
+        self.manifest["branches"].append({"run": "third", "name": "Unstarted branch"})
+        pending = self.tree()["next"]
+        self.assertEqual("review_followup", pending["task"])
+        self.assertEqual("await_result", pending["action"]["task"])
+
         pilot.event("result", test_id="pilot", criteria_digest=criteria, sample_n=0,
                     metric_value=0, valid=False, raw_locator="Fixture notes",
                     rationale="No valid observations", evidence_ids=[])

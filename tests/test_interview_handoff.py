@@ -55,6 +55,19 @@ class InterviewHandoffTests(unittest.TestCase):
         started = fixture.event("start_test", test_id="pilot", criteria_digest=digest)
         self.assertIn("관찰 수집 단계", interview_handoff(started, "fixture", "pilot"))
 
+    def test_parked_interview_returns_reopening_condition_without_recruitment(self):
+        fixture = FocusFixture().begin().source_setup()
+        fixture.event("lock_test", test_id="parked", scope="evidence_only",
+                      card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        fixture.gap(test_id="parked")
+        fixture.close()
+        parked = fixture.event("research_priority", outcome="PARK", reason="Existing method suffices",
+                               reopen_if="Independent reports of rework", evidence_ids=[])
+        output = interview_handoff(parked, "fixture", "parked")
+        self.assertIn("Independent reports of rework", output)
+        self.assertNotIn("모집 문안 초안", output)
+        self.assertNotIn("필요한 승인", output)
+
     def test_requires_a_locked_problem_behavior_card(self):
         fixture = FocusFixture().begin().source_setup()
         run = fixture.event("lock_test", test_id="other", scope="evidence_only", card=card(feature_ids=[]))

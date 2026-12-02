@@ -247,15 +247,24 @@ def interview_handoff(run, candidate_id, test_id):
             "Lock an evidence_only problem_behavior test before preparing its interview handoff")
     card = test["card"]
     require(card["contact_required"], "Interview handoff requires a card with contact_required=true")
+    priority = candidate.get("research_priority", {})
+    if "started_at" not in test and (priority.get("outcome") == "PARK" or candidate["status"] in {"PARKED", "STOP"}):
+        reason = candidate["reason"] if candidate["status"] in {"PARKED", "STOP"} else priority["reason"]
+        lines = [f"# {candidate['name']} 고객 인터뷰 보류", "", f"- 검증 카드 `{test_id}`",
+                 f"- 중단 또는 보류 사유 · {reason}"]
+        if priority.get("reopen_if") and candidate["status"] != "STOP":
+            lines.append(f"- 다시 검토할 조건 · {priority['reopen_if']}")
+        return "\n".join(lines) + "\n"
     action = run.test_action(candidate, test_id)
     missing = action.get("missing_approvals", [])
     status = test_status(action)
     lines = [f"# {candidate['name']} 고객 인터뷰 준비", "", f"- 검증 카드 `{test_id}` · {status}"]
     if missing:
         lines.append("- 필요한 승인 " + ", ".join(f"`{action}`" for action in missing))
-    lines.extend([f"- 잠긴 기준 digest `{test['digest']}`",
-                  "- 모집 문안은 초안입니다. 해당 승인을 기록하고 `start_test`를 적용한 뒤 모집과 관찰을 진행합니다.",
-                  "", "## 연구 질문과 모집 조건", ""])
+    lines.append(f"- 잠긴 기준 digest `{test['digest']}`")
+    if action["task"] in {"request_approval", "start_test"}:
+        lines.append("- 모집 문안은 초안입니다. 해당 승인을 기록하고 `start_test`를 적용한 뒤 모집과 관찰을 진행합니다.")
+    lines.extend(["", "## 연구 질문과 모집 조건", ""])
     for key in card["hypothesis_ids"]:
         lines.append(f"- **{key}** {candidate['assumptions'][key]['claim']}")
     for label, key in (("대상", "segment"), ("모집 경로", "recruitment"), ("분모", "denominator"),

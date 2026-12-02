@@ -58,5 +58,9 @@ def market_tree(manifest, state_dir, read):
             if match:
                 action = {"task": task, "run": match["run"], "name": match["name"]}
                 break
+    if action["task"] in {"start_branch", "review_blockers"}:
+        waiting = next((row for row in entries if row.get("recommended_action", {}).get("task") == "await_result"), None)
+        if waiting:
+            action = {"task": "review_followup", "run": waiting["run"], "action": waiting["recommended_action"]}
     return {"market": market, "target_shortlist": 1, "shortlisted_runs": shortlisted,
             "web_calls": sum(row["web_calls"] for row in entries), "branches": entries, "next": action}

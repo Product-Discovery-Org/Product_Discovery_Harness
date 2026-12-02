@@ -18,6 +18,7 @@ python3 scripts/pdh.py tree research/raw/market-tree.json
 ```
 
 - `start_branch`가 표시되면 지정된 실행 ID를 `init --mode focus --market '<시장명>'`으로 연다. `continue_branch`이면 기존 ID의 `next`를 확인한다.
+- 보류한 가지에 추천된 실험 단계가 있으면 `review_followup`에서 해당 카드와 행동을 확인한다. `await_result`는 실제 결과가 들어올 때까지 기다리는 상태다. 같은 트리를 다시 조회해도 새 가지를 시작하거나 승인을 다시 요청할 필요가 없다.
 - 기존 직접 경쟁자가 과업을 제공하면 그 범위의 판단과 근거를 기록한다. 보류한 가설은 `focus_gap`에 후속 질문을 남긴 뒤 다음 과업으로 넘어갈 수 있다.
 - 실제 쇼트리스트가 나온 실행을 닫으면 `review_shortlist`로 사용자 검토를 우선한다. 모든 가지를 닫고 보류가 남아 있으면 `review_blockers`가 표시된다. 저장된 가지 수만큼 우선 한 묶음을 실행한다.
 - `tree`는 누적 웹 입력과 결과를 읽어서 다음 작업을 안내한다. 웹 검색, 고객 연락, 승인 기록과 제품 기획은 기존 실행 절차를 따른다.
