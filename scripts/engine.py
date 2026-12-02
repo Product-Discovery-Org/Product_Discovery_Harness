@@ -14,6 +14,7 @@ FOCUS_PHASES = {"landscape", "competition", "customer", "followup"}
 BASE_CRITICAL_CHANNELS = {"web", "manual"}
 RESEARCH_EVENT_SCHEMA = "1.3"
 RESEARCH_EVENTS = {"research_priority", "validation_lead"}
+LEGACY_SCHEMAS = {"auto": "1.1", "manual": "1.1", "focus": "1.2"}
 REPORT_FIELDS = POLICY["report_fields"]
 PRESETS = json.loads((ROOT / "research/competition-presets.json").read_text())
 
@@ -90,8 +91,7 @@ class Run:
     def __init__(self, data):
         require(identifier(data["id"]), "Invalid run ID")
         self.mode = data["mode"]
-        legacy_schema = {"auto": "1.1", "manual": "1.1", "focus": "1.2"}
-        require(self.mode in legacy_schema and data["schema"] in {legacy_schema[self.mode], RESEARCH_EVENT_SCHEMA},
+        require(self.mode in LEGACY_SCHEMAS and data["schema"] in {LEGACY_SCHEMAS[self.mode], RESEARCH_EVENT_SCHEMA},
                 "Unsupported journal schema or run mode; use a compatible PDH version")
         validate_config(data["budget"])
         self.budget = data["budget"]
@@ -543,7 +543,7 @@ class Run:
         self.web_by_phase = dict.fromkeys(FOCUS_PHASES, 0)
         self.event_count = 0
         priority = candidate.get("research_priority", {})
-        if priority and priority.get("gap_id") != gap_id:
+        if priority and (priority["outcome"] == "PARK" or priority.get("gap_id") != gap_id):
             candidate.pop("research_priority")
         candidate.update({"status": "ACTIVE", "reason": None, "active_focus_gap": gap_id})
         self.route_focus(candidate)
@@ -813,6 +813,8 @@ class Run:
                 status == "ACTIVE" and c["stage"] in {"EVALUATE", "AUDIT"} and
                 all(c["gates"][gate] == "PASS" for gate in ("G1", "G2"))):
             return {"outcome": "REFINE", "reason": "G1·G2 근거를 바탕으로 다음 단계 검토"}
+        lead = self.current_validation_lead(c) if not priority else None
+        completed = None
         if self.focus and status in {"ACTIVE", "HOLD"} and priority.get("outcome") != "PARK":
             for gap in c.get("focus_gaps", {}).values():
                 if priority and gap["id"] != priority["gap_id"]:
@@ -826,37 +828,48 @@ class Run:
                 if "started_at" in test and not result:
                     return {"outcome": "AWAIT_RESULT", "reason": "시작한 검증의 관찰 결과 대기",
                             "gap_id": gap["id"]}
+                if result and (not lead or (gap["hypothesis_id"], gap["question"]) ==
+                               (lead["hypothesis_id"], lead["question"])):
+                    completed = gap
         if priority.get("outcome") == "CHECK_ONCE" and status != "PARKED":
             if self.focus:
                 gap = c["focus_gaps"][priority["gap_id"]]
-                test = c["tests"].get(gap.get("test_id"), {})
-                used = any(session["gap_id"] == gap["id"] for session in self.focus_sessions)
                 in_progress = status == "ACTIVE" and c.get("active_focus_gap") == gap["id"]
-                available = in_progress or (not used and self.has_focus_session_slot())
-                if available and "result" not in test:
+                if not completed and (in_progress or self.available_focus_gap(gap["id"])):
                     return {key: priority[key] for key in
                             ("outcome", "reason", "question", "target", "reopen_if", "gap_id")}
             elif not self.finished and c["round"] == self.rounds and (
                     "reinforcement" in c or c["reinforcements"] < self.budget["max_reinforcements_per_candidate"]):
                 return {key: priority[key] for key in ("outcome", "reason", "question", "target", "reopen_if")}
-        if not priority and (lead := self.current_validation_lead(c)):
+        if lead and not self.focus and not self.finished and c["round"] == self.rounds and (
+                "reinforcement" in c or c["reinforcements"] < self.budget["max_reinforcements_per_candidate"]):
             return {"outcome": "CHECK_ONCE", "reason": "국내 문제 또는 우회 행동과 다음 확인 경로가 기록됨",
                     **{key: lead[key] for key in ("question", "target", "evidence_ids")}}
-        if not priority and self.focus and status == "HOLD":
-            used = {session["gap_id"] for session in self.focus_sessions}
+        if not priority and not completed and self.focus and status in {"ACTIVE", "HOLD"}:
             for gap in c.get("focus_gaps", {}).values():
+                if not self.available_focus_gap(gap["id"]):
+                    continue
+                if lead and (gap["hypothesis_id"], gap["question"]) == (lead["hypothesis_id"], lead["question"]):
+                    return {"outcome": "CHECK_ONCE", "reason": "고객 근거와 실행 가능한 후속 질문이 기록됨",
+                            "gap_id": gap["id"], **{key: lead[key] for key in ("question", "target", "evidence_ids")}}
                 test = c["tests"].get(gap.get("test_id"))
-                if test and "result" not in test and gap["id"] not in used:
+                if status == "HOLD" and test and "result" not in test:
                     return {"outcome": "CHECK_ONCE", "reason": "확인할 고객 행동과 검증 카드가 기록됨",
                             "question": gap["question"], "target": test["card"]["recruitment"],
                             "reopen_if": "판단을 바꿀 실제 고객 관찰 확보", "gap_id": gap["id"]}
-        if priority or status in {"HOLD", "PARKED"}:
-            reason = ("지정한 확인을 마쳤거나 사용할 수 있는 조사 회차가 없음"
-                      if priority.get("outcome") == "CHECK_ONCE" else priority.get("reason") or c["reason"])
+        if priority or completed or status in {"HOLD", "PARKED"}:
+            reason = priority.get("reason") or c["reason"]
+            if completed:
+                reason = "검증 결과가 다음 검토 조건을 충족하지 못함"
+            elif priority.get("outcome") == "CHECK_ONCE" or lead:
+                reason = "사용할 수 있는 후속 질문 또는 조사 회차가 없음"
             return {"outcome": "PARK", "reason": reason,
                     "reopen_if": priority.get("reopen_if", "판단을 바꿀 새 독립 원문 또는 실제 고객 접근 경로 확인"),
                     "evidence_ids": priority.get("evidence_ids", [])}
         return None
+
+    def available_focus_gap(self, gap_id):
+        return self.has_focus_session_slot() and all(session["gap_id"] != gap_id for session in self.focus_sessions)
 
     def focus_followup_actions(self, candidate, gaps, resume_options):
         resumable = set(resume_options)
@@ -894,10 +907,9 @@ class Run:
             if self.focus:
                 candidate = next(iter(self.candidates.values()), None)
                 result["followups"] = list(candidate.get("focus_gaps", {}).values()) if candidate else []
-                used = {session["gap_id"] for session in self.focus_sessions}
-                result["resume_options"] = [gap["id"] for gap in result["followups"] if gap["id"] not in used
-                                            and self.finished["count"] == 0 and candidate["status"] == "HOLD" and
-                                            self.has_focus_session_slot()]
+                result["resume_options"] = [gap["id"] for gap in result["followups"]
+                                            if self.finished["count"] == 0 and candidate["status"] == "HOLD"
+                                            and self.available_focus_gap(gap["id"])]
                 result["followup_actions"] = []
                 if candidate and candidate["status"] == "HOLD":
                     result["followup_actions"] = self.focus_followup_actions(

@@ -71,6 +71,7 @@ class DiscoveryTests(unittest.TestCase):
                 original = journal.read_bytes()
                 cli = [sys.executable, "-B", str(ROOT / "scripts/pdh.py"), "--state-dir", temp]
                 subprocess.run([*cli, "check", "test"], check=True, capture_output=True)
+
                 self.assertEqual(original, journal.read_bytes())
                 event_file = Path(temp) / "priority.json"
                 priority = {"type": "research_priority", "candidate": "fixture",
@@ -87,6 +88,24 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(fixture.journal["events"], updated["events"][:-1])
                 self.assertEqual(fixture.journal["mode"], updated["mode"])
                 subprocess.run([*cli, "check", "test"], check=True, capture_output=True)
+
+    def test_legacy_export_refuses_an_event_budget_close_it_cannot_replay(self):
+        f = Fixture(max_events=4).begin().source_setup()
+        f.event("validation_lead", hypothesis_id="problem", signal="problem",
+                question="Does this recur?", target="Another operator", advance_if="Another case",
+                stop_if="Existing process works", evidence_ids=["p1"])
+        f.add("finish", reason="event_budget")
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "state"
+            source.mkdir()
+            (source / "test.json").write_text(json.dumps(f.journal), encoding="utf-8")
+            destination = Path(temp) / "legacy"
+            command = [sys.executable, "-B", str(ROOT / "scripts/pdh.py"), "--state-dir", str(source),
+                       "export-legacy", "test", "--output-dir", str(destination)]
+            refused = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(0, refused.returncode)
+            self.assertIn(b"Legacy replay would fail", refused.stderr)
+            self.assertFalse((destination / "test.json").exists())
 
     def test_foreign_existence_alone_is_not_a_disposition(self):
         f = Fixture().begin().source_setup()

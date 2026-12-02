@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from engine import CONFIG, FOCUS_CONFIG, ROOT, REPORT_FIELDS, RESEARCH_EVENTS, RESEARCH_EVENT_SCHEMA, Run, competition_queries
+from engine import (CONFIG, FOCUS_CONFIG, LEGACY_SCHEMAS, ROOT, REPORT_FIELDS,
+                    RESEARCH_EVENTS, RESEARCH_EVENT_SCHEMA, Run, competition_queries)
 from evidence import identifier, require, usable
 from market_tree import market_tree
 
@@ -33,7 +34,7 @@ def read(path):
     return data
 
 
-def write(path, content):
+def write(path, content, *, overwrite=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
         temp = Path(handle.name)
@@ -41,7 +42,10 @@ def write(path, content):
         handle.flush()
         os.fsync(handle.fileno())
     try:
-        temp.replace(path)
+        if overwrite:
+            temp.replace(path)
+        else:
+            os.link(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
@@ -83,7 +87,7 @@ def report(run):
         lines.extend(["", "## 우선 검증 후보", ""])
         for lead in leads:
             lines.extend([f"- **{lead['name']}** · {lead['segment']}",
-                          f"  - 확인 질문 {lead['question']}", f"  - 확인 경로 {lead['target']}",
+                          f"  - 확인 질문 {lead['question']}",
                           f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}",
                           f"  - 관련 근거 {', '.join(lead['evidence_ids'])}"])
     if run.candidates:
@@ -95,7 +99,7 @@ def report(run):
             if triage is None:
                 continue
             lines.append(f"- **{c['name']} · {labels[triage['outcome']]}** · {triage['reason']}")
-            for key, label in (("question", "확인 질문"), ("target", "확인 경로"), ("reopen_if", "다시 볼 조건")):
+            for key, label in (("question", "확인 질문"), ("reopen_if", "다시 볼 조건")):
                 if key in triage:
                     lines.append(f"  - {label} {triage[key]}")
             if triage.get("evidence_ids"):
@@ -269,6 +273,9 @@ def main():
     handoff.add_argument("--candidate", required=True)
     handoff.add_argument("--test", required=True)
     handoff.add_argument("--output", type=Path)
+    legacy = sub.add_parser("export-legacy", help="Copy a run for a PDH version before schema 1.3")
+    legacy.add_argument("run")
+    legacy.add_argument("--output-dir", type=Path, required=True)
     queries = sub.add_parser("queries")
     queries.add_argument("market")
     tree = sub.add_parser("tree", help="Compare separate focus runs in a single market")
@@ -290,10 +297,9 @@ def main():
         if args.command == "init":
             require(not path.exists(), "Run already exists")
             budget = read(args.budget) if args.budget else dict(CONFIG)
-            data = {"schema": "1.1", "id": args.run, "mode": args.mode, "budget": budget,
+            data = {"schema": LEGACY_SCHEMAS[args.mode], "id": args.run, "mode": args.mode, "budget": budget,
                     "created_at": now().isoformat(), "events": []}
             if args.mode == "focus":
-                data["schema"] = "1.2"
                 data["focus"] = {**FOCUS_CONFIG, "market": args.market}
                 budget.update(max_rounds=1, max_candidates=1, min_candidates_per_round=1,
                               max_candidates_per_round=1, max_shortlist=1,
@@ -327,7 +333,19 @@ def main():
             print(as_json(run.next(now())), end="")
             return
         run = Run(data)
-        if args.command == "next":
+        if args.command == "export-legacy":
+            require(not args.output_dir.resolve().is_relative_to(state_dir.resolve()),
+                    "Export legacy journals outside the current state directory")
+            events = [event for event in data["events"] if event["type"] not in RESEARCH_EVENTS]
+            legacy_data = {**data, "schema": LEGACY_SCHEMAS[run.mode], "events": events}
+            try:
+                Run(deepcopy(legacy_data))
+            except ValueError as error:
+                raise ValueError(f"Legacy replay would fail; continue with the current journal: {error}") from error
+            output = args.output_dir / path.name
+            write(output, as_json(legacy_data), overwrite=False)
+            print(output)
+        elif args.command == "next":
             print(as_json(run.next(now())), end="")
         elif args.command == "view":
             selected = run.candidates[args.candidate] if args.candidate else None

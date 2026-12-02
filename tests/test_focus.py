@@ -73,8 +73,10 @@ class FocusTests(unittest.TestCase):
         selected = f.event("research_priority", **fields)
         self.assertEqual("CHECK_ONCE", selected.next(START)["triage"]["fixture"]["outcome"])
         self.assertEqual(["recent-problem"], [row["id"] for row in selected.next(START)["followup_actions"]])
+        self.assertEqual("A named public thread", selected.next(START)["triage"]["fixture"]["target"])
+        self.assertNotIn("A named public thread", report(selected))
         self.assertIn("중단 조건", report(selected))
-        f.resume()
+        self.assertEqual("CHECK_ONCE", f.resume().next(START)["triage"]["fixture"]["outcome"])
         ended = f.close()
         self.assertEqual("PARK", ended.next(START)["triage"]["fixture"]["outcome"])
         self.assertEqual([], ended.next(START)["followup_actions"])
@@ -102,7 +104,7 @@ class FocusTests(unittest.TestCase):
         f.gap()
         f.close()
         run = f.event("research_priority", outcome="PARK", reason="No reachable participants",
-                      reopen_if="Two eligible contacts are available")
+                      reopen_if="Two eligible contacts are available", gap_id="recent-problem")
         step = run.next(START)
         self.assertEqual("PARK", step["triage"]["fixture"]["outcome"])
         self.assertEqual(["recent-problem"], step["resume_options"])
@@ -110,6 +112,36 @@ class FocusTests(unittest.TestCase):
         self.assertIn("Two eligible contacts are available", report(run))
         resumed = f.resume()
         self.assertNotIn("research_priority", resumed.candidates["fixture"])
+
+    def test_focus_lead_requires_a_matching_gap_and_an_available_session(self):
+        for sessions, registered, expected in ((3, False, "PARK"), (1, True, "PARK"), (3, True, "CHECK_ONCE")):
+            with self.subTest(sessions=sessions, registered=registered):
+                f = FocusFixture(sessions=sessions).begin().source_setup()
+                f.event("validation_lead", hypothesis_id="problem", signal="problem",
+                        question="Does it happen more than once?", target="Private contact",
+                        advance_if="Independent case found", stop_if="Existing option resolves the task",
+                        evidence_ids=["p1"])
+                f.gap(question="Does it happen more than once?" if registered else "Another question?")
+                run = f.close()
+                step = run.next(START)
+                self.assertEqual(expected, step["triage"]["fixture"]["outcome"])
+                if expected == "CHECK_ONCE":
+                    self.assertIn(step["triage"]["fixture"]["gap_id"], step["resume_options"])
+                self.assertEqual(1, len(step["validation_leads"]))
+                self.assertNotIn("Private contact", report(run))
+
+    def test_unstarted_card_without_resume_slot_is_not_an_inferred_check(self):
+        f = FocusFixture(sessions=1).begin().source_setup()
+        f.event("lock_test", test_id="pilot", scope="evidence_only",
+                card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True,
+                          recruitment="Private recruitment list"))
+        f.gap(test_id="pilot")
+        run = f.close()
+        step = run.next(START)
+        self.assertEqual("PARK", step["triage"]["fixture"]["outcome"])
+        self.assertEqual([], step["resume_options"])
+        self.assertEqual("request_approval", step["followup_actions"][0]["task"])
+        self.assertNotIn("Private recruitment list", report(run))
 
     def test_access_failure_in_peripheral_channel_does_not_block_recommendation(self):
         f = FocusFixture().begin().source_setup()
@@ -277,6 +309,10 @@ class FocusTests(unittest.TestCase):
 
     def test_started_test_without_priority_reports_waiting(self):
         f = FocusFixture().begin().source_setup()
+        f.event("validation_lead", hypothesis_id="problem", signal="problem",
+                question="Does it happen more than once?", target="Private contact",
+                advance_if="Independent case found", stop_if="Existing option resolves the task",
+                evidence_ids=["p1"])
         locked = f.event("lock_test", test_id="pilot", scope="evidence_only",
                          card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
         f.gap(test_id="pilot")
@@ -292,6 +328,49 @@ class FocusTests(unittest.TestCase):
                        evidence_ids=[])
         self.assertEqual("PARK", held.next(START)["triage"]["fixture"]["outcome"])
         self.assertEqual("review_result", held.next(START)["followup_actions"][0]["task"])
+
+    def test_legacy_export_preserves_experiment_events_without_overwriting(self):
+        f = FocusFixture().begin().source_setup()
+        f.event("validation_lead", hypothesis_id="problem", signal="problem",
+                question="Does it happen more than once?", target="Eligible participants",
+                advance_if="Independent case found", stop_if="Existing option resolves the task",
+                evidence_ids=["p1"])
+        locked = f.event("lock_test", test_id="pilot", scope="evidence_only",
+                         card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        f.gap(test_id="pilot")
+        f.close()
+        f.event("research_priority", outcome="CHECK_ONCE", reason="Check observed behavior",
+                question="Does it happen more than once?", target="Eligible participants",
+                gap_id="recent-problem", reopen_if="New participants are reachable")
+        f.approve("experiment_execution", "pilot")
+        f.approve("customer_contact", "pilot")
+        digest = locked.candidates["fixture"]["tests"]["pilot"]["digest"]
+        f.event("start_test", test_id="pilot", criteria_digest=digest)
+        f.event("result", test_id="pilot", criteria_digest=digest, sample_n=0, metric_value=0,
+                valid=False, raw_locator="Fixture notes", rationale="No eligible observations", evidence_ids=[])
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "state"
+            source.mkdir()
+            journal = source / "test.json"
+            f.journal["schema"] = "1.3"
+            journal.write_text(json.dumps(f.journal), encoding="utf-8")
+            original = journal.read_bytes()
+            cli = [sys.executable, "-B", str(ROOT / "scripts/pdh.py"), "--state-dir", str(source),
+                   "export-legacy", "test", "--output-dir"]
+            refused = subprocess.run([*cli, str(source)], capture_output=True)
+            self.assertNotEqual(0, refused.returncode)
+            destination = root / "legacy"
+            subprocess.run([*cli, str(destination)], check=True, capture_output=True)
+            exported = destination / journal.name
+            projection = json.loads(exported.read_bytes())
+            expected_events = [event for event in f.journal["events"]
+                               if event["type"] not in {"validation_lead", "research_priority"}]
+            self.assertEqual({**f.journal, "schema": "1.2", "events": expected_events}, projection)
+            refused = subprocess.run([*cli, str(destination)], capture_output=True)
+            self.assertNotEqual(0, refused.returncode)
+            self.assertEqual(projection, json.loads(exported.read_bytes()))
+            self.assertEqual(original, journal.read_bytes())
 
     def test_resumed_competition_fills_only_the_missing_channel(self):
         f = FocusFixture().begin().source_setup()
