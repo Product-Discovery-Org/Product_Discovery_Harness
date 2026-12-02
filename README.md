@@ -91,6 +91,19 @@ python3 scripts/pdh.py next shift-pay
 
 직접 관찰이 필요한 보류 후보의 문제 검증 카드를 잠근 후 `handoff`로 모집 문안, 인터뷰 질문, 승인 상태와 판정 기준을 확인합니다. [고객 인터뷰 준비와 결과 기록](workflows/interview-handoff.md)
 
+## 여러 저장소의 개발 작업 관리
+
+공통 개발 절차와 작업 목록은 여기서 관리합니다. 코드를 수정하고 검증할 때는 대상 저장소를 열고 해당 프로젝트의 규칙과 테스트를 사용합니다. 다른 저장소에서도 이곳의 `scripts/dev.py`를 절대 경로로 호출할 수 있습니다.
+
+```sh
+python3 scripts/dev.py start alert-settings --repo /path/to/project \
+  --goal '알림 수신 설정을 저장한다' --acceptance '설정을 저장하고 새로고침하면 이전 값이 표시된다'
+python3 scripts/dev.py list
+python3 scripts/dev.py view alert-settings
+```
+
+`checkpoint`에 확인한 결과와 다음 행동을 남기면 새 세션에서 이어갈 수 있습니다. PDH에서 이어가는 작업은 `start --from-discovery RUN CANDIDATE`로 개발 승인된 Brief에 연결합니다. [개발 실행 절차와 재개 예시](workflows/development.md)
+
 ## 저장소에서 찾을 수 있는 것
 
 | 경로 | 내용 |
