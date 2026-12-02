@@ -332,7 +332,8 @@ def main():
             write(path, as_json(data))
             print(as_json(run.next(now())), end="")
             return
-        run = Run(data)
+        # Legacy export still needs the events as recorded, before replay mutates their rows.
+        run = Run(deepcopy(data) if args.command == "export-legacy" else data)
         if args.command == "export-legacy":
             require(not args.output_dir.resolve().is_relative_to(state_dir.resolve()),
                     "Export legacy journals outside the current state directory")
