@@ -17,7 +17,7 @@
 python3 scripts/pdh.py tree research/raw/market-tree.json
 ```
 
-- `start_branch`가 표시되면 지정된 실행 ID를 `init --mode focus --market '<시장명>'`으로 연다. `continue_branch`이면 기존 ID의 `next`를 확인한다.
+- `start_branch`가 표시되면 지정된 실행 ID를 `init --mode focus --market '<시장명>'`으로 연다. `continue_branch`이면 트리가 반환한 `action`을 따른다. 세부 단계는 기존 실행 ID의 `next`에서 확인한다.
 - 보류한 가지에 추천된 실험 단계가 있으면 `review_followup`에서 해당 카드와 행동을 확인한다. `await_result`는 실제 결과가 들어올 때까지 기다리는 상태다. 같은 트리를 다시 조회해도 새 가지를 시작하거나 승인을 다시 요청할 필요가 없다.
 - 기존 직접 경쟁자가 과업을 제공하면 그 범위의 판단과 근거를 기록한다. 보류한 가설은 `focus_gap`에 후속 질문을 남긴 뒤 다음 과업으로 넘어갈 수 있다.
 - 실제 쇼트리스트가 나온 실행을 닫으면 `review_shortlist`로 사용자 검토를 우선한다. 모든 가지를 닫고 보류가 남아 있으면 `review_blockers`가 표시된다. 저장된 가지 수만큼 우선 한 묶음을 실행한다.
@@ -37,4 +37,6 @@ python3 scripts/pdh.py tree research/raw/market-tree.json
 
 세부 조사와 재개 방법은 [집중 탐색](focus.md)에 있다.
 
-결과를 확인한 뒤에는 해당 가지의 manifest 행에 `"reviewed_results": ["검토한 카드 ID"]`를 기록한다. 다음 `tree` 조회는 그 결과를 가지 상세에 보존하고, 남은 카드나 다음 가지를 추천한다. 이 표시의 범위는 해당 시장 트리이며 카드마다 기록된 결과는 한 건이다.
+결과를 확인할 때마다 해당 가지의 manifest 행에 카드 ID를 누적한다. 예를 들어 A를 검토한 뒤 B까지 검토했다면 `"reviewed_results": ["A", "B"]`로 두어 이전 ID를 유지한다. 이 표시는 진행 중인 가지와 보류한 가지 모두에서 해당 트리의 추천에 반영된다.
+
+쇼트리스트가 없을 때 트리는 미검토 결과, 진행 중인 가지, 시작 가능한 실험, 승인이 필요한 실험, 결과 대기, 새 가지 순서로 안내한다. 대기를 잠시 미루기로 했다면 해당 가지에 `"deferred_waits": ["카드ID"]`를 기록한다. 실험 상태는 가지 상세에 남고, 결과가 들어오면 검토 대상으로 올라온다. 일지 복원 등으로 표시와 실제 상태가 달라지면 `stale_card_ids`에서 해당 항목을 확인해 manifest를 정리한다.

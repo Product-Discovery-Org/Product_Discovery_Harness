@@ -920,14 +920,14 @@ class Run:
             followups.append(item)
         return followups
 
-    def early_research_action(self, candidate):
+    def early_research_action(self, candidate, reviewed_results, deferred_waits):
         if candidate.get("research_priority", {}).get("outcome") == "PARK":
             return {"task": "close_parked_candidate", "candidate": candidate["id"]}
-        pending = [key for key, test in candidate["tests"].items()
-                   if test["scope"] == "evidence_only" and "result" not in test]
-        if pending:
-            key = next((key for key in pending if "started_at" in candidate["tests"][key]), pending[-1])
-            return {"candidate": candidate["id"], "test_id": key, **self.test_action(candidate, key)}
+        cards = [dict(candidate=candidate["id"], test_id=key, **self.test_action(candidate, key))
+                 for key, test in reversed(candidate["tests"].items()) if test["scope"] == "evidence_only"]
+        selected = self.next_card(cards, reviewed_results, deferred_waits)
+        if selected:
+            return selected
         event = self.last_event or {}
         if event.get("candidate") != candidate["id"]:
             return None
@@ -941,7 +941,20 @@ class Run:
                 return {"task": "review_observations", "candidate": candidate["id"], "evidence_ids": ids}
         return None
 
-    def next(self, now, *, reviewed_results=()):
+    @staticmethod
+    def next_card(actions, reviewed_results, deferred_waits):
+        for task in ("review_result", "start_test", "request_approval", "await_result"):
+            for row in actions:
+                if row["task"] != task:
+                    continue
+                if task == "review_result" and row["test_id"] in reviewed_results:
+                    continue
+                if task == "await_result" and row["test_id"] in deferred_waits:
+                    continue
+                return row
+        return None
+
+    def next(self, now, *, reviewed_results=(), deferred_waits=()):
         if self.finished:
             result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished,
                       "triage": {c["id"]: self.research_triage(c) for c in self.candidates.values()},
@@ -963,20 +976,14 @@ class Run:
                             row["task"] in {"await_result", "review_result"}]
                 if candidate:
                     triage = result["triage"][candidate["id"]] or {}
-                    actions = [row for row in result["followup_actions"]
-                               if row.get("test_id") not in reviewed_results]
-                    if candidate.get("research_priority", {}).get("outcome") == "PARK":
-                        actions = [row for row in actions if row["task"] in {"await_result", "review_result"}]
-                    selected = next((row for task in ("review_result", "await_result")
-                                     for row in actions if row["task"] == task), None)
+                    actions = result["followup_actions"]
+                    preferred = [row for row in actions if row["id"] == triage.get("gap_id")]
+                    selected = self.next_card(preferred + actions, reviewed_results, deferred_waits)
                     if selected is None:
-                        selected = next((row for row in actions if row["id"] == triage.get("gap_id")), None)
-                    if selected is None:
-                        cards = [row for row in actions if "test_id" in row]
-                        if len(cards) == 1:
-                            selected = cards[0]
-                        elif len(actions) == 1:
-                            selected = actions[0]
+                        research = [row for row in actions if row["task"] == "resume_focus"]
+                        selected = next((row for row in research if row["id"] == triage.get("gap_id")), None)
+                        if selected is None and len(research) == 1:
+                            selected = research[0]
                     if selected:
                         result["recommended_action"] = {"candidate": candidate["id"], **selected}
             elif result["validation_leads"] and not result["shortlist"]:
@@ -995,7 +1002,7 @@ class Run:
         if active:
             c = active[0]
             if self.focus:
-                return self.focus_next(c, stop)
+                return self.focus_next(c, stop, reviewed_results, deferred_waits)
             task = c["stage"].lower()
             if task == "mine" and c["gates"]["G1"] == "HOLD":
                 competition = c.get("competition", {})
@@ -1010,7 +1017,7 @@ class Run:
                       "web_calls_remaining": self.budget["max_web_calls"] - self.session_web_calls}
             if triage := self.research_triage(c):
                 result["triage"] = {c["id"]: triage}
-            if task in {"competition", "competition_gap", "mine"} and (action := self.early_research_action(c)):
+            if task in {"competition", "competition_gap", "mine"} and (action := self.early_research_action(c, reviewed_results, deferred_waits)):
                 result["recommended_action"] = action
             if task == "competition":
                 result["initial_queries"] = competition_queries(c["name"]) or competition_queries(c["key"])
@@ -1039,7 +1046,7 @@ class Run:
                                        self.budget["max_candidates"] - len(self.candidates)),
                 **held_options}
 
-    def focus_next(self, c, stop):
+    def focus_next(self, c, stop, reviewed_results, deferred_waits):
         result = {"candidate": c["id"], "market": self.focus["market"],
                   "session": len(self.focus_sessions) + 1, "gates": {key: c["gates"][key] for key in ("G1", "G2")},
                   "web_by_phase_remaining": {key: limit - self.web_by_phase[key]
@@ -1073,7 +1080,7 @@ class Run:
             result.update(task="finish", reason=stop, can_apply_saved_findings=True)
         else:
             result["task"] = "focus_research"
-            if action := self.early_research_action(c):
+            if action := self.early_research_action(c, reviewed_results, deferred_waits):
                 result["recommended_action"] = action
         return result
 

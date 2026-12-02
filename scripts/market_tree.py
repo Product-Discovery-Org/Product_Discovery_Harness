@@ -26,6 +26,21 @@ def market_tree(manifest, state_dir, read):
                     f"Branch {run_id} must be a focus run in this market")
             entry["web_calls"] = run.web_calls
             candidate = next(iter(run.candidates.values()), None)
+            tests = candidate["tests"] if candidate else {}
+            completed = {key for key, test in tests.items() if "result" in test}
+            waiting = {key for key, test in tests.items() if "started_at" in test} - completed
+            settings = {}
+            for field, valid in (("reviewed_results", completed), ("deferred_waits", waiting)):
+                ids = branch.get(field, [])
+                require(isinstance(ids, list) and all(identifier(key) for key in ids),
+                        f"{field} must be a list of card IDs")
+                settings[field] = valid.intersection(ids)
+                stale = sorted(set(ids) - valid)
+                if stale:
+                    entry.setdefault("stale_card_ids", {})[field] = stale
+            task = run.next(run.now, **settings)
+            if "recommended_action" in task:
+                entry["recommended_action"] = task["recommended_action"]
             if not run.finished:
                 entry["status"] = "IN_PROGRESS"
             elif candidate:
@@ -34,17 +49,10 @@ def market_tree(manifest, state_dir, read):
                 if run.shortlist():
                     shortlisted.append(run_id)
                 if entry["status"] == "HOLD":
-                    reviewed = branch.get("reviewed_results", [])
-                    require(isinstance(reviewed, list) and all(identifier(key) and
-                            "result" in candidate["tests"].get(key, {}) for key in reviewed),
-                            "Reviewed results must identify completed tests on this branch")
-                    task = run.next(run.now, reviewed_results=reviewed)
                     entry["resume_options"] = task["resume_options"]
                     entry["unstarted_experiments"] = [key for key, test in candidate["tests"].items()
                                                      if "started_at" not in test]
                     entry["followups"] = task["followup_actions"]
-                    if "recommended_action" in task:
-                        entry["recommended_action"] = task["recommended_action"]
             else:
                 entry.update(status="CLOSED", reason=run.finished["reason"])
         entries.append(entry)
@@ -53,18 +61,19 @@ def market_tree(manifest, state_dir, read):
               else "branches_exhausted"}
     if shortlisted:
         action = {"task": "review_shortlist", "run": shortlisted[0]}
-    elif review := next((row for row in entries if row.get("recommended_action", {}).get("task")
-                         in {"request_approval", "start_test", "review_result"}), None):
-        action = {"task": "review_followup", "run": review["run"], "action": review["recommended_action"]}
     else:
-        for status, task in (("IN_PROGRESS", "continue_branch"), ("UNSTARTED", "start_branch")):
-            match = next((row for row in entries if row["status"] == status), None)
-            if match:
-                action = {"task": task, "run": match["run"], "name": match["name"]}
-                break
-    if action["task"] in {"start_branch", "review_blockers"}:
-        waiting = next((row for row in entries if row.get("recommended_action", {}).get("task") == "await_result"), None)
-        if waiting:
-            action = {"task": "review_followup", "run": waiting["run"], "action": waiting["recommended_action"]}
+        for priority in ("review_result", "IN_PROGRESS", "start_test", "request_approval", "await_result", "UNSTARTED"):
+            match = next((row for row in entries if row["status"] == priority or
+                          row.get("recommended_action", {}).get("task") == priority), None)
+            if not match:
+                continue
+            if priority in {"IN_PROGRESS", "UNSTARTED"}:
+                action = {"task": "continue_branch" if priority == "IN_PROGRESS" else "start_branch",
+                          "run": match["run"], "name": match["name"]}
+                if "recommended_action" in match:
+                    action["action"] = match["recommended_action"]
+            else:
+                action = {"task": "review_followup", "run": match["run"], "action": match["recommended_action"]}
+            break
     return {"market": market, "target_shortlist": 1, "shortlisted_runs": shortlisted,
             "web_calls": sum(row["web_calls"] for row in entries), "branches": entries, "next": action}

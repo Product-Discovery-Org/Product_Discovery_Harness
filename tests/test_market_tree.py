@@ -86,6 +86,10 @@ class MarketTreeTests(unittest.TestCase):
         self.assertEqual("review_followup", pending["task"])
         self.assertEqual("await_result", pending["action"]["task"])
 
+        self.manifest["branches"][1]["deferred_waits"] = ["pilot"]
+        self.assertEqual("start_branch", self.tree()["next"]["task"])
+        self.assertEqual("await_result", self.tree()["branches"][1]["followups"][1]["task"])
+
         pilot.event("result", test_id="pilot", criteria_digest=criteria, sample_n=0,
                     metric_value=0, valid=False, raw_locator="Fixture notes",
                     rationale="No valid observations", evidence_ids=[])
@@ -113,8 +117,37 @@ class MarketTreeTests(unittest.TestCase):
         self.manifest["branches"][0]["reviewed_results"] = ["completed"]
         self.assertEqual("new", self.tree()["next"]["action"]["test_id"])
         self.manifest["branches"][0]["reviewed_results"] = ["new"]
-        with self.assertRaisesRegex(Invalid, "completed tests"):
-            self.tree()
+        restored = self.tree()
+        self.assertEqual(["new"], restored["branches"][0]["stale_card_ids"]["reviewed_results"])
+        self.assertEqual("review_result", restored["next"]["action"]["task"])
+
+    def test_later_active_result_and_continuation_precede_earlier_approval(self):
+        held = FocusFixture().begin().source_setup()
+        test = card(metric_kind="problem_behavior", feature_ids=[])
+        held.event("lock_test", test_id="early", scope="evidence_only", card=test)
+        held.gap(test_id="early")
+        held.close()
+        self.write_run("first", held)
+
+        active = FocusFixture().begin().source_setup()
+        active.event("lock_test", test_id="new", scope="evidence_only", card=test)
+        locked = active.event("lock_test", test_id="done", scope="evidence_only", card=test)
+        digest = locked.candidates["fixture"]["tests"]["done"]["digest"]
+        active.approve("experiment_execution", "done")
+        active.event("start_test", test_id="done", criteria_digest=digest)
+        active.event("result", test_id="done", criteria_digest=digest, sample_n=0,
+                     metric_value=0, valid=False, raw_locator="Fixture notes",
+                     rationale="No valid observations", evidence_ids=[])
+        self.write_run("second", active)
+        self.assertEqual("review_result", self.tree()["next"]["action"]["task"])
+        self.manifest["branches"][1]["reviewed_results"] = ["done"]
+        step = self.tree()["next"]
+        self.assertEqual(("continue_branch", "second", "new"), (step["task"], step["run"], step["action"]["test_id"]))
+        active.gap(test_id="done")
+        active.close()
+        self.write_run("second", active)
+        self.manifest["branches"][1]["reviewed_results"] = []
+        self.assertEqual("second", self.tree()["next"]["run"])
 
     def test_session_cap_does_not_hide_a_linked_experiment(self):
         held = FocusFixture(sessions=1).begin().source_setup()
