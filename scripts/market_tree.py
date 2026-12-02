@@ -39,6 +39,8 @@ def market_tree(manifest, state_dir, read):
                     entry["unstarted_experiments"] = [key for key, test in candidate["tests"].items()
                                                      if "started_at" not in test]
                     entry["followups"] = task["followup_actions"]
+                    if "recommended_action" in task:
+                        entry["recommended_action"] = task["recommended_action"]
             else:
                 entry.update(status="CLOSED", reason=run.finished["reason"])
         entries.append(entry)
@@ -47,6 +49,9 @@ def market_tree(manifest, state_dir, read):
               else "branches_exhausted"}
     if shortlisted:
         action = {"task": "review_shortlist", "run": shortlisted[0]}
+    elif review := next((row for row in entries if row.get("recommended_action", {}).get("task")
+                         in {"request_approval", "start_test", "review_result"}), None):
+        action = {"task": "review_followup", "run": review["run"], "action": review["recommended_action"]}
     else:
         for status, task in (("IN_PROGRESS", "continue_branch"), ("UNSTARTED", "start_branch")):
             match = next((row for row in entries if row["status"] == status), None)

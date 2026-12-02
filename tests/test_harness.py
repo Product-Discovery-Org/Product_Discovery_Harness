@@ -30,7 +30,11 @@ class DiscoveryTests(unittest.TestCase):
         run = f.add("finish", reason="round_budget")
         lead, = run.next(START)["validation_leads"]
         self.assertEqual(["p1"], lead["evidence_ids"])
-        self.assertIn("우선 검증 후보", report(run))
+        output = report(run)
+        self.assertIn("우선 검증 후보", output)
+        self.assertIn("[p1](https://example.invalid/p1)", output)
+        self.assertEqual(1, output.count(fields["question"]))
+        self.assertEqual("prepare_focus", run.next(START)["recommended_action"]["task"])
         self.assertIn("최종 후보 0개", report(run))
         parked = f.event("research_priority", outcome="PARK", reason="Route no longer available",
                          reopen_if="A second operator is reachable")

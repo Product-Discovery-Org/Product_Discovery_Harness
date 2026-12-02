@@ -60,7 +60,8 @@ class MarketTreeTests(unittest.TestCase):
         self.write_run("second", pilot)
 
         result = self.tree()
-        self.assertEqual("review_blockers", result["next"]["task"])
+        self.assertEqual("review_followup", result["next"]["task"])
+        self.assertEqual("pilot", result["next"]["action"]["test_id"])
         self.assertEqual([], result["shortlisted_runs"])
         research_step, = result["branches"][0]["followups"]
         self.assertEqual("resume_focus", research_step["task"])
