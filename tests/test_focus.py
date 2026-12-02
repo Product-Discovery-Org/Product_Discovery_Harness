@@ -58,6 +58,31 @@ class FocusTests(unittest.TestCase):
         self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
         self.assertEqual(["competition"], run.next(START)["parallel_tasks"])
 
+    def test_first_observation_changes_next_before_budget_or_finish(self):
+        f = FocusFixture().begin()
+        reserved = f.add("reserve_web", count=2, phase="customer", purpose="First source batch")
+        self.assertNotIn("recommended_action", reserved.next(START))
+        self.assertIsNone(reserved.research_progress()["first_decision"])
+
+        f.source_setup()
+        action = f.run().next(START)["recommended_action"]
+        self.assertEqual("review_observations", action["task"])
+        self.assertIn("p1", action["evidence_ids"])
+        self.assertIsNone(f.run().research_progress()["first_decision"])
+
+        locked = f.event("lock_test", test_id="pilot", scope="evidence_only",
+                         card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        self.assertEqual("request_approval", locked.next(START)["recommended_action"]["task"])
+        progress = locked.research_progress()
+        self.assertEqual(2, progress["first_decision"]["web_inputs"])
+        self.assertEqual("lock_test", progress["first_decision"]["event"])
+        self.assertEqual((1, 0, 0), tuple(progress[key] for key in
+                         ("tests_locked", "tests_started", "tests_with_result")))
+
+        parked = f.event("research_priority", outcome="PARK", reason="No reachable participants",
+                         reopen_if="Eligible customer becomes reachable")
+        self.assertEqual("close_parked_candidate", parked.next(START)["recommended_action"]["task"])
+
     def test_triage_requires_a_specific_check_and_parks_after_that_session(self):
         f = FocusFixture().begin().source_setup()
         f.gap(stop_if="Direct records show that the existing method resolves the task.")

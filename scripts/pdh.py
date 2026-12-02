@@ -115,6 +115,12 @@ def report(run):
     candidates = run.shortlist()
     lines = ["# Product Discovery Harness 조사 결과", "", f"최종 후보 {len(candidates)}개",
              f"종료 사유 `{run.finished['reason']}`", ""]
+    progress = run.research_progress()
+    if first := progress["first_decision"]:
+        lines.append(f"- 첫 판단 기록 `{first['event']}` · 웹 입력 {first['web_inputs']}개")
+    lines.append(f"- 검증 카드 {progress['tests_locked']}개 · 시작 {progress['tests_started']}개 · "
+                 f"결과 {progress['tests_with_result']}개 · 중단 후보 {progress['candidates_stopped']}개")
+    lines.append("")
     if not candidates:
         lines.append("이번 실행에서 모든 Shortlist Gate 조건을 충족한 후보가 없었습니다.")
     recommended = run.next(run.now).get("recommended_action")
@@ -395,7 +401,7 @@ def main():
                                 "execution_status": execution_status(c), "triage": run.research_triage(c)}
                                for c in run.candidates.values()],
                 "decision_log": run.decision_log, "failure_log": run.failure_log,
-                "validation_leads": run.validation_leads(),
+                "validation_leads": run.validation_leads(), "research_progress": run.research_progress(),
             }
             if run.focus and not selected:
                 payload.update(focus=run.focus, focus_sessions=run.focus_sessions,

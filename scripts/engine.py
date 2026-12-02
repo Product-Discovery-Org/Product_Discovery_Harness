@@ -120,8 +120,28 @@ class Run:
         self.inventory_closed = False
         self.failure_log = []
         self.decision_log = []
+        self.first_research_decision = None
+        self.last_event = None
         for event in data["events"]:
             self.apply(event)
+            self.last_event = event
+            if self.first_research_decision is None and event["type"] in {
+                "disposition", "research_priority", "validation_lead", "lock_test",
+            }:
+                self.first_research_decision = {
+                    "event": event["type"], "web_inputs": self.web_calls,
+                    "elapsed_seconds": (self.now - self.start).total_seconds(),
+                }
+
+    def research_progress(self):
+        tests = [test for c in self.candidates.values() for test in c["tests"].values()]
+        return {
+            "first_decision": self.first_research_decision,
+            "tests_locked": len(tests),
+            "tests_started": sum("started_at" in test for test in tests),
+            "tests_with_result": sum("result" in test for test in tests),
+            "candidates_stopped": sum(c["status"] == "STOP" for c in self.candidates.values()),
+        }
 
     def shortlist(self):
         return [c for c in self.candidates.values() if c["status"] in {"SHORTLIST_READY", "BUILD_READY"}]
@@ -900,6 +920,25 @@ class Run:
             followups.append(item)
         return followups
 
+    def early_research_action(self, candidate):
+        if candidate.get("research_priority", {}).get("outcome") == "PARK":
+            return {"task": "close_parked_candidate", "candidate": candidate["id"]}
+        event = self.last_event or {}
+        if event.get("candidate") != candidate["id"]:
+            return None
+        if event["type"] == "lock_test" and event["scope"] == "evidence_only":
+            return {"candidate": candidate["id"], "test_id": event["test_id"],
+                    **self.test_action(candidate, event["test_id"])}
+        if event["type"] == "validation_lead":
+            lead = self.current_validation_lead(candidate)
+            return {"task": "check_validation_lead", "candidate": candidate["id"], **lead}
+        if event["type"] == "evidence":
+            ids = [row["id"] for row in event["rows"]
+                   if usable(candidate["ledger"][row["id"]]) and row["hypothesis_ids"]]
+            if ids:
+                return {"task": "review_observations", "candidate": candidate["id"], "evidence_ids": ids}
+        return None
+
     def next(self, now):
         if self.finished:
             result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished,
@@ -965,6 +1004,8 @@ class Run:
                       "web_calls_remaining": self.budget["max_web_calls"] - self.session_web_calls}
             if triage := self.research_triage(c):
                 result["triage"] = {c["id"]: triage}
+            if task in {"competition", "competition_gap", "mine"} and (action := self.early_research_action(c)):
+                result["recommended_action"] = action
             if task == "competition":
                 result["initial_queries"] = competition_queries(c["name"]) or competition_queries(c["key"])
             elif task == "competition_gap":
@@ -1026,6 +1067,8 @@ class Run:
             result.update(task="finish", reason=stop, can_apply_saved_findings=True)
         else:
             result["task"] = "focus_research"
+            if action := self.early_research_action(c):
+                result["recommended_action"] = action
         return result
 
 
