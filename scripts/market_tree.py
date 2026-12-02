@@ -1,6 +1,6 @@
 """Read focused research branches as one market without changing their gates."""
 from engine import Run
-from evidence import identifier, known, normalized, require
+from evidence import digest, identifier, known, normalized, require
 
 
 def market_tree(manifest, state_dir, read):
@@ -29,18 +29,30 @@ def market_tree(manifest, state_dir, read):
             tests = candidate["tests"] if candidate else {}
             completed = {key for key, test in tests.items() if "result" in test}
             waiting = {key for key, test in tests.items() if "started_at" in test} - completed
-            settings = {}
-            for field, valid in (("reviewed_results", completed), ("deferred_waits", waiting)):
-                ids = branch.get(field, [])
-                require(isinstance(ids, list) and all(identifier(key) for key in ids),
-                        f"{field} must be a list of card IDs")
-                settings[field] = valid.intersection(ids)
-                stale = sorted(set(ids) - valid)
+            reviewed = branch.get("reviewed_results", {})
+            # Old ID-only acknowledgments cannot identify a particular observation after restore.
+            if isinstance(reviewed, list):
+                require(all(identifier(key) for key in reviewed), "Invalid reviewed card ID")
+                reviewed = dict.fromkeys(reviewed)
+            require(isinstance(reviewed, dict) and all(identifier(key) for key in reviewed),
+                    "reviewed_results must map card IDs to result digests")
+            verified = {key for key in completed if key in reviewed and
+                        digest(tests[key]["result"]) == reviewed[key]}
+            deferred = branch.get("deferred_waits", [])
+            require(isinstance(deferred, list) and all(identifier(key) for key in deferred),
+                    "deferred_waits must be a list of card IDs")
+            settings = {"reviewed_results": verified, "deferred_waits": waiting.intersection(deferred)}
+            for field, stale in (("reviewed_results", reviewed.keys() - verified),
+                                 ("deferred_waits", set(deferred) - waiting)):
                 if stale:
-                    entry.setdefault("stale_card_ids", {})[field] = stale
+                    entry.setdefault("stale_card_ids", {})[field] = sorted(stale)
             task = run.next(run.now, **settings)
             if "recommended_action" in task:
-                entry["recommended_action"] = task["recommended_action"]
+                recommendation = task["recommended_action"]
+                entry["recommended_action"] = recommendation
+                if recommendation["task"] == "await_result":
+                    entry["recommended_action"] = {**recommendation, "guidance":
+                        f"담당자가 관찰 중인지 확인하세요. 대기를 미루려면 이 가지의 deferred_waits에 {recommendation['test_id']}를 추가하세요."}
             if not run.finished:
                 entry["status"] = "IN_PROGRESS"
             elif candidate:

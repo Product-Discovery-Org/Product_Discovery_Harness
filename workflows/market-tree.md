@@ -37,6 +37,6 @@ python3 scripts/pdh.py tree research/raw/market-tree.json
 
 세부 조사와 재개 방법은 [집중 탐색](focus.md)에 있다.
 
-결과를 확인할 때마다 해당 가지의 manifest 행에 카드 ID를 누적한다. 예를 들어 A를 검토한 뒤 B까지 검토했다면 `"reviewed_results": ["A", "B"]`로 두어 이전 ID를 유지한다. 이 표시는 진행 중인 가지와 보류한 가지 모두에서 해당 트리의 추천에 반영된다.
+결과를 확인할 때마다 해당 가지의 manifest에 카드 ID와 추천 행동에 표시된 `result_digest`를 함께 기록한다. A 다음에 B를 검토하면 `"reviewed_results": {"A": "<A의 result_digest>", "B": "<B의 result_digest>"}`처럼 이전 항목도 유지한다. 진행 중이거나 보류한 가지에서 같은 결과만 검토 완료로 취급한다. 기존 ID 목록 형식은 읽을 수 있으며, `stale_card_ids`에 표시된 카드는 현재 결과를 확인하고 새 형식으로 옮긴다.
 
 쇼트리스트가 없을 때 트리는 미검토 결과, 진행 중인 가지, 시작 가능한 실험, 승인이 필요한 실험, 결과 대기, 새 가지 순서로 안내한다. 대기를 잠시 미루기로 했다면 해당 가지에 `"deferred_waits": ["카드ID"]`를 기록한다. 실험 상태는 가지 상세에 남고, 결과가 들어오면 검토 대상으로 올라온다. 일지 복원 등으로 표시와 실제 상태가 달라지면 `stale_card_ids`에서 해당 항목을 확인해 manifest를 정리한다.

@@ -894,7 +894,8 @@ class Run:
     def test_action(self, candidate, test_id):
         test = candidate["tests"][test_id]
         if "result" in test:
-            return {"task": "review_result", "outcome": test["result"]["outcome"]}
+            return {"task": "review_result", "outcome": test["result"]["outcome"],
+                    "result_digest": digest(test["result"])}
         if "started_at" in test:
             return {"task": "await_result"}
         missing = self.missing_test_approvals(candidate, test_id)
@@ -918,6 +919,10 @@ class Run:
             else:
                 continue
             followups.append(item)
+        linked = {gap.get("test_id") for gap in gaps}
+        for key, test in candidate["tests"].items():
+            if key not in linked and test["scope"] == "evidence_only" and "result" in test:
+                followups.append({"test_id": key, "can_resume": False, **self.test_action(candidate, key)})
         return followups
 
     def early_research_action(self, candidate, reviewed_results, deferred_waits):
@@ -972,12 +977,12 @@ class Run:
                     if candidate.get("research_priority"):
                         triage = result["triage"][candidate["id"]]
                         result["followup_actions"] = [
-                            row for row in result["followup_actions"] if row["id"] == triage.get("gap_id") or
-                            row["task"] in {"await_result", "review_result"}]
+                            row for row in result["followup_actions"] if row["task"] in {"await_result", "review_result"}
+                            or row["id"] == triage.get("gap_id")]
                 if candidate:
                     triage = result["triage"][candidate["id"]] or {}
                     actions = result["followup_actions"]
-                    preferred = [row for row in actions if row["id"] == triage.get("gap_id")]
+                    preferred = [row for row in actions if "id" in row and row["id"] == triage.get("gap_id")]
                     selected = self.next_card(preferred + actions, reviewed_results, deferred_waits)
                     if selected is None:
                         research = [row for row in actions if row["task"] == "resume_focus"]
@@ -1064,6 +1069,9 @@ class Run:
                 "unverified_domestic": [item["name"] for item in c.get("competition", {}).get("domestic", [])
                                         if item["coverage"] == "unknown"],
             }
+        action = self.early_research_action(c, reviewed_results, deferred_waits)
+        if action and action["task"] == "review_result":
+            result["recommended_action"] = action
         if c["gates"]["G1"] == "PASS" and c["gates"]["G2"] == "PASS":
             if c["stage"] == "AUDIT":
                 result["task"] = "audit"
@@ -1080,7 +1088,7 @@ class Run:
             result.update(task="finish", reason=stop, can_apply_saved_findings=True)
         else:
             result["task"] = "focus_research"
-            if action := self.early_research_action(c, reviewed_results, deferred_waits):
+            if action:
                 result["recommended_action"] = action
         return result
 
