@@ -923,12 +923,14 @@ class Run:
     def early_research_action(self, candidate):
         if candidate.get("research_priority", {}).get("outcome") == "PARK":
             return {"task": "close_parked_candidate", "candidate": candidate["id"]}
+        pending = [key for key, test in candidate["tests"].items()
+                   if test["scope"] == "evidence_only" and "result" not in test]
+        if pending:
+            key = next((key for key in pending if "started_at" in candidate["tests"][key]), pending[-1])
+            return {"candidate": candidate["id"], "test_id": key, **self.test_action(candidate, key)}
         event = self.last_event or {}
         if event.get("candidate") != candidate["id"]:
             return None
-        if event["type"] == "lock_test" and event["scope"] == "evidence_only":
-            return {"candidate": candidate["id"], "test_id": event["test_id"],
-                    **self.test_action(candidate, event["test_id"])}
         if event["type"] == "validation_lead":
             lead = self.current_validation_lead(candidate)
             return {"task": "check_validation_lead", "candidate": candidate["id"], **lead}
@@ -939,7 +941,7 @@ class Run:
                 return {"task": "review_observations", "candidate": candidate["id"], "evidence_ids": ids}
         return None
 
-    def next(self, now):
+    def next(self, now, *, reviewed_results=()):
         if self.finished:
             result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished,
                       "triage": {c["id"]: self.research_triage(c) for c in self.candidates.values()},
@@ -961,10 +963,14 @@ class Run:
                             row["task"] in {"await_result", "review_result"}]
                 if candidate:
                     triage = result["triage"][candidate["id"]] or {}
-                    actions = result["followup_actions"]
+                    actions = [row for row in result["followup_actions"]
+                               if row.get("test_id") not in reviewed_results]
                     if candidate.get("research_priority", {}).get("outcome") == "PARK":
                         actions = [row for row in actions if row["task"] in {"await_result", "review_result"}]
-                    selected = next((row for row in actions if row["id"] == triage.get("gap_id")), None)
+                    selected = next((row for task in ("review_result", "await_result")
+                                     for row in actions if row["task"] == task), None)
+                    if selected is None:
+                        selected = next((row for row in actions if row["id"] == triage.get("gap_id")), None)
                     if selected is None:
                         cards = [row for row in actions if "test_id" in row]
                         if len(cards) == 1:

@@ -86,3 +86,5 @@ CLI는 GitHub 또는 ChatGPT 신원·권한 서비스 없이 동작한다. 승�
 종료 출력의 `recommended_action`은 선택된 후속 질문이나 카드의 다음 행동을 보여준다. 종료한 자동 탐색의 우선 검증 후보는 새 집중 탐색에서 이어갈 수 있다. `tree`는 시작·승인·결과 검토가 필요한 추천 카드가 있으면 `review_followup`으로 표시한다.
 
 `view`의 `research_progress`는 첫 판단 이벤트, 그때까지 예약한 웹 입력과 일지의 시작 이후 경과 초, 카드 잠금·시작·결과 수와 현재 중단 후보 수를 제공한다. 첫 판단은 disposition, research_priority, validation_lead, lock_test 중 첫 이벤트다. 해당 이벤트가 없는 일지의 first_decision은 null이다. 기록 시점 사이의 경과이며 사람의 작업 시간을 나타내지 않는다.
+
+공유용 `report`는 기본값으로 근거 ID를 표시한다. URL, 위치, 관찰 문구와 한계까지 공개 가능한지 확인한 행은 생성할 때 `--publish-evidence 후보ID/근거ID`로 지정한다. 여러 행은 옵션을 반복한다. 기존 공개 출처 유형·수준·유효성 조건도 적용한다. 이는 일지 행을 출력하는 옵션이며 보고서의 직접 작성 문구는 공유 전에 별도로 확인한다.

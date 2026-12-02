@@ -30,7 +30,7 @@ class DiscoveryTests(unittest.TestCase):
         run = f.add("finish", reason="round_budget")
         lead, = run.next(START)["validation_leads"]
         self.assertEqual(["p1"], lead["evidence_ids"])
-        output = report(run)
+        output = report(run, ["fixture/p1"])
         self.assertIn("우선 검증 후보", output)
         self.assertIn("[p1](https://example.invalid/p1)", output)
         self.assertEqual(1, output.count(fields["question"]))

@@ -84,14 +84,14 @@ def test_status(action):
     }[task]
 
 
-def public_evidence(candidate, ids):
+def public_evidence(candidate, ids, publish):
     ledger = candidate["ledger"]
     lines = []
     for key in ids:
         row = ledger[key]
         if not usable(row):
             continue
-        if row["url"] and row["level"] <= 2 and not row["experiment_id"] and row["kind"] in {
+        if (candidate["id"], key) in publish and row["url"] and row["level"] <= 2 and not row["experiment_id"] and row["kind"] in {
             "official", "market_signal", "public_experience", "observed_workaround",
         }:
             date = row["observed_at"] or row.get("observed_month")
@@ -108,10 +108,22 @@ def public_evidence(candidate, ids):
     return lines
 
 
-def report(run):
+def report(run, publish_evidence=()):
     require(run.finished, "Close the discovery run before publishing the shortlist")
     headings = ["서비스", "고객과 실제 문제", "국내 경쟁자와 대체재", "차별화 가설", "BM 가설",
                 "1인 개발·운영 적합성", "고객 확보 경로", "치명적 위험과 미검증 항목", "최소 검증 방법"]
+    publish = set()
+    for ref in publish_evidence:
+        cid, _, key = ref.partition("/")
+        require(cid in run.candidates and key in run.candidates[cid]["ledger"], "Expected candidate/evidence ID")
+        publish.add((cid, key))
+    shown = {cid: set() for cid in run.candidates}
+
+    def append_evidence(candidate, ids):
+        seen = shown[candidate["id"]]
+        lines.extend(public_evidence(candidate, [key for key in ids if key not in seen], publish))
+        seen.update(ids)
+
     candidates = run.shortlist()
     lines = ["# Product Discovery Harness 조사 결과", "", f"최종 후보 {len(candidates)}개",
              f"종료 사유 `{run.finished['reason']}`", ""]
@@ -147,7 +159,7 @@ def report(run):
             lines.extend([f"- **{lead['name']}** · {lead['segment']}",
                           f"  - 확인 질문 {lead['question']}",
                           f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}"])
-            lines.extend(public_evidence(run.candidates[lead["candidate"]], lead["evidence_ids"]))
+            append_evidence(run.candidates[lead["candidate"]], lead["evidence_ids"])
     if run.candidates:
         labels = {"REFINE": "구체화", "CHECK_ONCE": "한 번 더 확인", "AWAIT_RESULT": "결과 대기",
                   "PARK": "보류하고 다음 후보로", "DROP": "드랍"}
@@ -160,8 +172,7 @@ def report(run):
             for key, label in (("question", "확인 질문"), ("reopen_if", "다시 볼 조건")):
                 if key in triage and (key != "question" or triage[key] != lead_questions.get(c["id"])):
                     lines.append(f"  - {label} {triage[key]}")
-            if c["id"] not in lead_questions or triage.get("question") != lead_questions[c["id"]]:
-                lines.extend(public_evidence(c, triage.get("evidence_ids", [])))
+            append_evidence(c, triage.get("evidence_ids", []))
     for c in candidates:
         lines.extend([f"## {c['name']}", ""])
         references = set()
@@ -172,10 +183,7 @@ def report(run):
             linked = f" ({', '.join(ids)})" if ids else ""
             lines.append(f"- **{title}** {item['text']}{linked}")
         lines.append("")
-        for key in sorted(references):
-            row = c["ledger"][key]
-            source = f"[{row['locator']}]({row['url']})" if row["url"] else row["locator"]
-            lines.append(f"- {key} · E{row['level']} · {source}")
+        append_evidence(c, sorted(references))
         lines.append("")
     if run.focus:
         lines.extend(["", "## 집중 탐색 기록", "", f"- 시장 {run.focus['market']}",
@@ -230,8 +238,7 @@ def report(run):
                                   f"  - 보류 조건 {gap['hold_if']}"])
                     if "stop_if" in gap:
                         lines.append(f"  - 중단 조건 {gap['stop_if']}")
-                    if gap["question"] != lead_questions.get(c["id"]):
-                        lines.extend(public_evidence(c, gap["evidence_ids"]))
+                    append_evidence(c, gap["evidence_ids"])
                     if gap.get("test_id"):
                         test_id = gap["test_id"]
                         if not recommended or test_id != recommended.get("test_id"):
@@ -318,6 +325,8 @@ def main():
         if name == "view":
             cmd.add_argument("--candidate")
     out = sub.add_parser("report")
+    out.add_argument("--publish-evidence", action="append", default=[], metavar="CANDIDATE/ID",
+                     help="Include a reviewed public ledger row in this report (repeatable)")
     out.add_argument("run")
     out.add_argument("--output", type=Path)
     handoff = sub.add_parser("handoff", help="Prepare an interview from a locked evidence-only card")
@@ -418,7 +427,7 @@ def main():
                                session_web_calls=run.session_web_calls, web_by_phase=run.web_by_phase)
             print(as_json(payload), end="")
         elif args.command in {"report", "handoff"}:
-            content = (report(run) if args.command == "report" else
+            content = (report(run, args.publish_evidence) if args.command == "report" else
                        interview_handoff(run, args.candidate, args.test))
             if args.output:
                 if args.command == "handoff":

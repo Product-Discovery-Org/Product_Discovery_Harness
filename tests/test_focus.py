@@ -83,6 +83,31 @@ class FocusTests(unittest.TestCase):
                          reopen_if="Eligible customer becomes reachable")
         self.assertEqual("close_parked_candidate", parked.next(START)["recommended_action"]["task"])
 
+    def test_active_test_guidance_survives_approval_start_and_unrelated_events(self):
+        f = FocusFixture().begin().source_setup()
+        run = f.event("lock_test", test_id="pilot", scope="evidence_only",
+                      card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        digest = run.candidates["fixture"]["tests"]["pilot"]["digest"]
+        partial = f.approve("experiment_execution", "pilot")
+        self.assertEqual(["customer_contact"], partial.next(START)["recommended_action"]["missing_approvals"])
+        ready = f.approve("customer_contact", "pilot")
+        self.assertEqual("start_test", ready.next(START)["recommended_action"]["task"])
+        f.event("start_test", test_id="pilot", criteria_digest=digest)
+        self.assertEqual("await_result", f.gap().next(START)["recommended_action"]["task"])
+
+    def test_report_keeps_distinct_evidence_for_a_shared_lead_and_gap_question(self):
+        f = FocusFixture().begin().source_setup()
+        f.event("validation_lead", hypothesis_id="problem", signal="problem", evidence_ids=["p1"],
+                question="Does it happen more than once?", target="Accessible source",
+                advance_if="Second independent case", stop_if="Existing tools suffice")
+        f.gap(evidence_ids=["p1", "p2"])
+        run = f.close()
+        output = report(run, ["fixture/p1", "fixture/p2"])
+        self.assertEqual(1, output.count("Does it happen more than once?"))
+        for key in ("p1", "p2"):
+            self.assertEqual(1, output.count(f"https://example.invalid/{key}"))
+        self.assertNotIn("https://example.invalid", report(run))
+
     def test_triage_requires_a_specific_check_and_parks_after_that_session(self):
         f = FocusFixture().begin().source_setup()
         f.gap(stop_if="Direct records show that the existing method resolves the task.")
@@ -293,7 +318,9 @@ class FocusTests(unittest.TestCase):
         f.add("reserve_web", phase="followup", count=1, purpose="Confirm original source")
         f.gap(key="new-gap", evidence_ids=["p1", "private", "interview", "invalidated"])
         f.event("invalidate", id="invalidated", reason="Fixture source withdrawn")
-        content = report(f.close())
+        run = f.close()
+        self.assertNotIn("Invented observation", report(run))
+        content = report(run, ["fixture/p1", "fixture/interview", "fixture/invalidated"])
         self.assertIn("웹 입력 누적 6개 · 이번 세션 3개", content)
         self.assertIn("단계별 웹 입력 누적 · 초기 탐색 0개 · 경쟁 0개 · 고객 5개 · 후속 1개", content)
         self.assertIn("[p1](https://example.invalid/p1) · 2026-12-01", content)

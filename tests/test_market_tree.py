@@ -95,6 +95,27 @@ class MarketTreeTests(unittest.TestCase):
         self.assertEqual(("review_result", "HOLD"), (step["task"], step["outcome"]))
         self.assertEqual([], result["shortlisted_runs"])
 
+    def test_completed_result_precedes_unstarted_card_until_acknowledged(self):
+        pilot = FocusFixture().begin().source_setup()
+        for key in ("new", "completed"):
+            run = pilot.event("lock_test", test_id=key, scope="evidence_only",
+                              card=card(metric_kind="problem_behavior", feature_ids=[]))
+            pilot.gap(key=key, test_id=key)
+        pilot.close()
+        digest = run.candidates["fixture"]["tests"]["completed"]["digest"]
+        pilot.approve("experiment_execution", "completed")
+        pilot.event("start_test", test_id="completed", criteria_digest=digest)
+        pilot.event("result", test_id="completed", criteria_digest=digest, sample_n=0,
+                    metric_value=0, valid=False, raw_locator="Fixture notes",
+                    rationale="No valid observations", evidence_ids=[])
+        self.write_run("first", pilot)
+        self.assertEqual("review_result", self.tree()["next"]["action"]["task"])
+        self.manifest["branches"][0]["reviewed_results"] = ["completed"]
+        self.assertEqual("new", self.tree()["next"]["action"]["test_id"])
+        self.manifest["branches"][0]["reviewed_results"] = ["new"]
+        with self.assertRaisesRegex(Invalid, "completed tests"):
+            self.tree()
+
     def test_session_cap_does_not_hide_a_linked_experiment(self):
         held = FocusFixture(sessions=1).begin().source_setup()
         held.gap(key="unlinked")

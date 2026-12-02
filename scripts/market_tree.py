@@ -34,7 +34,11 @@ def market_tree(manifest, state_dir, read):
                 if run.shortlist():
                     shortlisted.append(run_id)
                 if entry["status"] == "HOLD":
-                    task = run.next(run.now)
+                    reviewed = branch.get("reviewed_results", [])
+                    require(isinstance(reviewed, list) and all(identifier(key) and
+                            "result" in candidate["tests"].get(key, {}) for key in reviewed),
+                            "Reviewed results must identify completed tests on this branch")
+                    task = run.next(run.now, reviewed_results=reviewed)
                     entry["resume_options"] = task["resume_options"]
                     entry["unstarted_experiments"] = [key for key, test in candidate["tests"].items()
                                                      if "started_at" not in test]
