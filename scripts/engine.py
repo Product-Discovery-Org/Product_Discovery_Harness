@@ -12,6 +12,8 @@ CONFIG = json.loads((ROOT / "config/discovery.json").read_text())
 FOCUS_CONFIG = json.loads((ROOT / "config/focus.json").read_text())
 FOCUS_PHASES = {"landscape", "competition", "customer", "followup"}
 BASE_CRITICAL_CHANNELS = {"web", "manual"}
+RESEARCH_EVENT_SCHEMA = "1.3"
+RESEARCH_EVENTS = {"research_priority", "validation_lead"}
 REPORT_FIELDS = POLICY["report_fields"]
 PRESETS = json.loads((ROOT / "research/competition-presets.json").read_text())
 
@@ -88,8 +90,9 @@ class Run:
     def __init__(self, data):
         require(identifier(data["id"]), "Invalid run ID")
         self.mode = data["mode"]
-        require((data["schema"], self.mode) in {("1.1", "auto"), ("1.1", "manual"), ("1.2", "focus")},
-                "Invalid schema or run mode")
+        legacy_schema = {"auto": "1.1", "manual": "1.1", "focus": "1.2"}
+        require(self.mode in legacy_schema and data["schema"] in {legacy_schema[self.mode], RESEARCH_EVENT_SCHEMA},
+                "Unsupported journal schema or run mode; use a compatible PDH version")
         validate_config(data["budget"])
         self.budget = data["budget"]
         self.focus = data["focus"] if self.mode == "focus" else None
@@ -467,6 +470,7 @@ class Run:
                 "Candidate re-entry requires new independent external evidence")
         require(known(e["reason"]), "Record what changed")
         c.pop("reinforcement", None)
+        c.pop("research_priority", None)
         c.update({"status": "ACTIVE", "stage": "COMPETITION", "reason": None})
         c["gates"].update({"G1": "HOLD", "G2": "HOLD", "G3": "HOLD"})
         self.record(c, e)
@@ -538,6 +542,9 @@ class Run:
         self.session_web_calls = 0
         self.web_by_phase = dict.fromkeys(FOCUS_PHASES, 0)
         self.event_count = 0
+        priority = candidate.get("research_priority", {})
+        if priority and priority.get("gap_id") != gap_id:
+            candidate.pop("research_priority")
         candidate.update({"status": "ACTIVE", "reason": None, "active_focus_gap": gap_id})
         self.route_focus(candidate)
         self.record(candidate, e)
@@ -806,6 +813,19 @@ class Run:
                 status == "ACTIVE" and c["stage"] in {"EVALUATE", "AUDIT"} and
                 all(c["gates"][gate] == "PASS" for gate in ("G1", "G2"))):
             return {"outcome": "REFINE", "reason": "G1·G2 근거를 바탕으로 다음 단계 검토"}
+        if self.focus and status in {"ACTIVE", "HOLD"} and priority.get("outcome") != "PARK":
+            for gap in c.get("focus_gaps", {}).values():
+                if priority and gap["id"] != priority["gap_id"]:
+                    continue
+                test = c["tests"].get(gap.get("test_id"), {})
+                result = test.get("result", {})
+                if result.get("outcome") == "PASS" and all(
+                        usable(c["ledger"][key]) for key in result["evidence_ids"]):
+                    return {"outcome": "REFINE", "reason": "검증 결과를 반영해 남은 Gate 요건 검토",
+                            "gap_id": gap["id"], "evidence_ids": result["evidence_ids"]}
+                if "started_at" in test and not result:
+                    return {"outcome": "AWAIT_RESULT", "reason": "시작한 검증의 관찰 결과 대기",
+                            "gap_id": gap["id"]}
         if priority.get("outcome") == "CHECK_ONCE" and status != "PARKED":
             if self.focus:
                 gap = c["focus_gaps"][priority["gap_id"]]
@@ -826,7 +846,7 @@ class Run:
             used = {session["gap_id"] for session in self.focus_sessions}
             for gap in c.get("focus_gaps", {}).values():
                 test = c["tests"].get(gap.get("test_id"))
-                if test and "result" not in test and ("started_at" in test or gap["id"] not in used):
+                if test and "result" not in test and gap["id"] not in used:
                     return {"outcome": "CHECK_ONCE", "reason": "확인할 고객 행동과 검증 카드가 기록됨",
                             "question": gap["question"], "target": test["card"]["recruitment"],
                             "reopen_if": "판단을 바꿀 실제 고객 관찰 확보", "gap_id": gap["id"]}
@@ -926,16 +946,21 @@ class Run:
             return result
         if stop == "web_budget":
             return {"task": "finish", "reason": stop}
+        held_options = {"reinforcement_options": held}
+        triage = {cid: decision for cid in held
+                  if (decision := self.research_triage(self.candidates[cid])) and decision["outcome"] == "CHECK_ONCE"}
+        if triage:
+            held_options["triage"] = triage
         if self.inventory_closed:
-            return {"task": "finish", "reason": "inventory_exhausted", "reinforcement_options": held}
+            return {"task": "finish", "reason": "inventory_exhausted", **held_options}
         if self.rounds == self.budget["max_rounds"] or len(self.candidates) == self.budget["max_candidates"]:
-            return {"task": "finish", "reason": "round_budget", "reinforcement_options": held}
+            return {"task": "finish", "reason": "round_budget", **held_options}
         if self.focus:
             return {"task": "scan", "market": self.focus["market"], "candidate_slots": 1}
         return {"task": "scan", "round": self.rounds + 1,
                 "candidate_slots": min(self.budget["max_candidates_per_round"],
                                        self.budget["max_candidates"] - len(self.candidates)),
-                "reinforcement_options": held}
+                **held_options}
 
     def focus_next(self, c, stop):
         result = {"candidate": c["id"], "market": self.focus["market"],

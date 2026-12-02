@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from engine import CONFIG, FOCUS_CONFIG, ROOT, REPORT_FIELDS, Run, competition_queries
+from engine import CONFIG, FOCUS_CONFIG, ROOT, REPORT_FIELDS, RESEARCH_EVENTS, RESEARCH_EVENT_SCHEMA, Run, competition_queries
 from evidence import identifier, require, usable
 from market_tree import market_tree
 
@@ -87,7 +87,8 @@ def report(run):
                           f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}",
                           f"  - 관련 근거 {', '.join(lead['evidence_ids'])}"])
     if run.candidates:
-        labels = {"REFINE": "구체화", "CHECK_ONCE": "한 번 더 확인", "PARK": "보류하고 다음 후보로", "DROP": "드랍"}
+        labels = {"REFINE": "구체화", "CHECK_ONCE": "한 번 더 확인", "AWAIT_RESULT": "결과 대기",
+                  "PARK": "보류하고 다음 후보로", "DROP": "드랍"}
         lines.extend(["", "## 조사 판단", ""])
         for c in run.candidates.values():
             triage = run.research_triage(c)
@@ -192,6 +193,7 @@ def interview_handoff(run, candidate_id, test_id):
     require(test and test["scope"] == "evidence_only" and test["card"]["metric_kind"] == "problem_behavior",
             "Lock an evidence_only problem_behavior test before preparing its interview handoff")
     card = test["card"]
+    require(card["contact_required"], "Interview handoff requires a card with contact_required=true")
     missing = run.missing_test_approvals(candidate, test_id)
     if "result" in test:
         status = f"결과 기록 완료 `{test['result']['outcome']}`"
@@ -318,6 +320,9 @@ def main():
             event["at"] = now().isoformat()
             data["events"].append(event)
             run = Run(deepcopy(data))
+            if data["schema"] != RESEARCH_EVENT_SCHEMA and any(
+                    item["type"] in RESEARCH_EVENTS for item in data["events"]):
+                data["schema"] = RESEARCH_EVENT_SCHEMA
             write(path, as_json(data))
             print(as_json(run.next(now())), end="")
             return

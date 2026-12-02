@@ -2,7 +2,7 @@
 
 보류한 문제 가설에서 독립 고객의 최근 행동을 직접 확인할 때 쓴다. 실제로 접근할 수 있는 모집 경로와 관찰 기준은 [검증 설계 스킬](../.agents/skills/validation-designer/SKILL.md)에 따라 정한다. 모집 경로가 불명확하면 확인할 접근 경로부터 기록한다.
 
-1. 대상, 모집 조건, 분모, 제외 기준과 판정 기준을 정해 `scope: evidence_only`, `metric_kind: problem_behavior`인 `lock_test` 이벤트를 적용한다. 집중 탐색에서는 같은 가설의 `focus_gap`에 카드 ID를 연결한다.
+1. 대상, 모집 조건, 분모, 제외 기준과 판정 기준을 정해 `scope: evidence_only`, `metric_kind: problem_behavior`, `contact_required: true`인 `lock_test` 이벤트를 적용한다. 집중 탐색에서는 같은 가설의 `focus_gap`에 카드 ID를 연결한다.
 2. 카드에서 모집 문안과 최근 사건 중심의 인터뷰 질문을 생성한다. `[대상 과업]`과 `[소요 시간]`을 실제 조사에 맞게 채운다. 질문 설계는 [보존한 인터뷰 스크립트](../vendor/pdh-v1.0.0/references/upstream/phuryn/interview-script.md)를 참고한다.
 
    ```sh

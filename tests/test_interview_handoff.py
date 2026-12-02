@@ -12,6 +12,14 @@ from pdh import interview_handoff
 
 
 class InterviewHandoffTests(unittest.TestCase):
+    def test_execution_approval_for_non_contact_card_cannot_produce_recruitment_pack(self):
+        fixture = FocusFixture().begin().source_setup()
+        fixture.event("lock_test", test_id="desk", scope="evidence_only",
+                      card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=False))
+        approved = fixture.approve("experiment_execution", "desk")
+        with self.assertRaisesRegex(ValueError, "contact_required"):
+            interview_handoff(approved, "fixture", "desk")
+
     def test_cli_derives_preparation_without_changing_the_journal(self):
         fixture = FocusFixture().begin().source_setup()
         fixture.event("lock_test", test_id="pilot", scope="evidence_only",
