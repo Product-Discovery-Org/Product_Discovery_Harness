@@ -14,6 +14,27 @@ from pdh import report
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_one_local_case_can_be_reported_before_shortlist_gates(self):
+        f = Fixture(max_rounds=1).begin().source_setup(rows=[sample("p1"), sample("foreign", segment="US customer")])
+        fields = {"hypothesis_id": "problem", "signal": "problem", "question": "Does this recur?",
+                  "target": "Another operator doing this task", "advance_if": "A second operator reports the loss",
+                  "stop_if": "Existing process covers the full task"}
+        with self.assertRaisesRegex(Invalid, "current, dated customer behavior"):
+            f.event("validation_lead", evidence_ids=["foreign"], **fields)
+        run = f.event("validation_lead", evidence_ids=["p1"], **fields)
+        self.assertEqual([], run.shortlist())
+        self.assertTrue(all(status == "HOLD" for status in run.candidates["fixture"]["gates"].values()))
+        f.event("disposition", outcome="HOLD", code="insufficient_evidence", reason="Need a second source",
+                evidence_ids=["p1"])
+        run = f.add("finish", reason="round_budget")
+        lead, = run.next(START)["validation_leads"]
+        self.assertEqual(["p1"], lead["evidence_ids"])
+        self.assertIn("우선 검증 후보", report(run))
+        self.assertIn("최종 후보 0개", report(run))
+        parked = f.event("research_priority", outcome="PARK", reason="Route no longer available",
+                         reopen_if="A second operator is reachable")
+        self.assertEqual([], parked.next(START)["validation_leads"])
+
     def test_domestic_audit_cannot_be_skipped(self):
         f = Fixture().begin().source_setup()
         with self.assertRaisesRegex(Invalid, "Blocked stage"):

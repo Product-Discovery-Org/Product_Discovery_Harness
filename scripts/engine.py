@@ -21,7 +21,7 @@ def competition_queries(market):
     return next((item["initial_queries"] for item in PRESETS
                  if key in {normalized(alias) for alias in item["aliases"]}), {})
 POST_DISCOVERY = {"approve", "plan", "lock_test", "start_test", "result", "build_ready", "assumption",
-                  "failure", "evidence", "invalidate", "validation_decision"}
+                  "failure", "evidence", "invalidate", "validation_decision", "research_priority"}
 TERMINAL = {"SHORTLIST_READY", "HOLD", "PARKED", "STOP", "BUILD_READY"}
 APPROVALS = {"market_selection", "product_selection", "brief_approval", "customer_contact",
              "experiment_execution", "paid_experiment", "development", "deployment"}
@@ -432,6 +432,8 @@ class Run:
             if e["code"] == "valid_falsification":
                 require(any(row["level"] >= 3 for row in rows), "Falsification requires direct evidence")
         c.update({"status": e["outcome"], "reason": e["reason"]})
+        if e["outcome"] == "STOP":
+            c["stop_evidence_ids"] = e["evidence_ids"]
         self.save_disposition_basis(c)
         self.record(c, e)
 
@@ -502,6 +504,10 @@ class Run:
         require(all(known(e.get(field)) for field in ("question", "method", "advance_if", "hold_if")),
                 "Record a question, method and criteria for both outcomes")
         require(normalized(e["advance_if"]) != normalized(e["hold_if"]), "Use distinct decision criteria")
+        if "stop_if" in e:
+            require(known(e["stop_if"]) and normalized(e["stop_if"]) not in
+                    {normalized(e["advance_if"]), normalized(e["hold_if"])},
+                    "Record a distinct stopping criterion")
         usable_rows(c["ledger"], e["evidence_ids"], allow_empty=True)
         test_id = e.get("test_id")
         if test_id is not None:
@@ -732,9 +738,139 @@ class Run:
     def record(self, c, event):
         self.decision_log.append({**event, "candidate": c["id"]})
 
+    def validation_lead(self, c, e):
+        require(c["status"] in {"ACTIVE", "HOLD"} and "validation_lead" not in c,
+                "An unresolved candidate can register one validation lead")
+        require(c["founder_fit"] != "FAIL" and c.get("research_priority", {}).get("outcome") != "PARK",
+                "An excluded candidate cannot be a validation lead")
+        require(len(self.validation_leads()) < self.budget["max_shortlist"], "Validation lead cap reached")
+        hypothesis = e.get("hypothesis_id")
+        require(hypothesis in c["assumptions"] and all(known(e.get(key)) for key in
+                ("question", "target", "advance_if", "stop_if")),
+                "A lead needs a known hypothesis, reachable target, and both decision criteria")
+        require(normalized(e["advance_if"]) != normalized(e["stop_if"]), "Use distinct decision criteria")
+        rows = usable_rows(c["ledger"], e["evidence_ids"])
+        kinds = {"problem": {"public_experience", "customer_interview"},
+                 "workaround": {"observed_workaround", "public_experience", "customer_interview"}}
+        require(e.get("signal") in kinds, "Lead signal must be a problem or an actual workaround")
+        require(any(row["kind"] in kinds[e["signal"]] and row["level"] >= 2 and
+                    row["current_status"] == "current" and (row["observed_at"] or row.get("observed_month")) and
+                    known(row["segment"]) and normalized(row["segment"]) == normalized(c["segment"]) and
+                    hypothesis in row["hypothesis_ids"] for row in rows),
+                "A lead needs current, dated customer behavior for its segment and hypothesis")
+        c["validation_lead"] = {key: e[key] for key in
+                                ("hypothesis_id", "signal", "question", "target", "advance_if", "stop_if", "evidence_ids")}
+        self.record(c, e)
+
+    def current_validation_lead(self, c):
+        lead = c.get("validation_lead")
+        if (lead and c["status"] in {"ACTIVE", "HOLD"} and
+                c.get("research_priority", {}).get("outcome") != "PARK" and
+                all(usable(c["ledger"][key]) for key in lead["evidence_ids"])):
+            return lead
+        return None
+
+    def validation_leads(self):
+        return [{"candidate": c["id"], "name": c["name"], "segment": c["segment"], **lead}
+                for c in self.candidates.values() if (lead := self.current_validation_lead(c))][
+                    :self.budget["max_shortlist"]]
+
+    def research_priority(self, c, e):
+        require(c["status"] in {"ACTIVE", "HOLD", "PARKED"}, "Only an unresolved candidate can be prioritized")
+        require(e["outcome"] in {"CHECK_ONCE", "PARK"} and known(e.get("reason")) and known(e.get("reopen_if")),
+                "Record a research priority, reason and condition for reopening")
+        if e["outcome"] == "CHECK_ONCE":
+            require(c["status"] != "PARKED" and known(e.get("question")) and known(e.get("target")),
+                    "One more check needs one question and a reachable target")
+            if self.focus:
+                gap_id = e.get("gap_id")
+                require(gap_id in c.get("focus_gaps", {}) and self.has_focus_session_slot() and
+                        all(session["gap_id"] != gap_id for session in self.focus_sessions),
+                        "One more check needs an unused focus gap and session")
+                require(e["question"] == c["focus_gaps"][gap_id]["question"],
+                        "One more check must use the registered follow-up question")
+            else:
+                require(not self.finished and c["round"] == self.rounds and
+                        c["reinforcements"] < self.budget["max_reinforcements_per_candidate"],
+                        "One more check needs a reinforcement in the current round")
+        usable_rows(c["ledger"], e.get("evidence_ids", []), allow_empty=True)
+        c["research_priority"] = e
+        self.record(c, e)
+
+    def research_triage(self, c):
+        priority = c.get("research_priority", {})
+        status = c["status"]
+        if status == "STOP":
+            return {"outcome": "DROP", "reason": c["reason"], "evidence_ids": c["stop_evidence_ids"]}
+        if status in {"SHORTLIST_READY", "BUILD_READY"} or (
+                status == "ACTIVE" and c["stage"] in {"EVALUATE", "AUDIT"} and
+                all(c["gates"][gate] == "PASS" for gate in ("G1", "G2"))):
+            return {"outcome": "REFINE", "reason": "G1·G2 근거를 바탕으로 다음 단계 검토"}
+        if priority.get("outcome") == "CHECK_ONCE" and status != "PARKED":
+            if self.focus:
+                gap = c["focus_gaps"][priority["gap_id"]]
+                test = c["tests"].get(gap.get("test_id"), {})
+                used = any(session["gap_id"] == gap["id"] for session in self.focus_sessions)
+                in_progress = status == "ACTIVE" and c.get("active_focus_gap") == gap["id"]
+                available = in_progress or (not used and self.has_focus_session_slot())
+                if available and "result" not in test:
+                    return {key: priority[key] for key in
+                            ("outcome", "reason", "question", "target", "reopen_if", "gap_id")}
+            elif not self.finished and c["round"] == self.rounds and (
+                    "reinforcement" in c or c["reinforcements"] < self.budget["max_reinforcements_per_candidate"]):
+                return {key: priority[key] for key in ("outcome", "reason", "question", "target", "reopen_if")}
+        if not priority and (lead := self.current_validation_lead(c)):
+            return {"outcome": "CHECK_ONCE", "reason": "국내 문제 또는 우회 행동과 다음 확인 경로가 기록됨",
+                    **{key: lead[key] for key in ("question", "target", "evidence_ids")}}
+        if not priority and self.focus and status == "HOLD":
+            used = {session["gap_id"] for session in self.focus_sessions}
+            for gap in c.get("focus_gaps", {}).values():
+                test = c["tests"].get(gap.get("test_id"))
+                if test and "result" not in test and ("started_at" in test or gap["id"] not in used):
+                    return {"outcome": "CHECK_ONCE", "reason": "확인할 고객 행동과 검증 카드가 기록됨",
+                            "question": gap["question"], "target": test["card"]["recruitment"],
+                            "reopen_if": "판단을 바꿀 실제 고객 관찰 확보", "gap_id": gap["id"]}
+        if priority or status in {"HOLD", "PARKED"}:
+            reason = ("지정한 확인을 마쳤거나 사용할 수 있는 조사 회차가 없음"
+                      if priority.get("outcome") == "CHECK_ONCE" else priority.get("reason") or c["reason"])
+            return {"outcome": "PARK", "reason": reason,
+                    "reopen_if": priority.get("reopen_if", "판단을 바꿀 새 독립 원문 또는 실제 고객 접근 경로 확인"),
+                    "evidence_ids": priority.get("evidence_ids", [])}
+        return None
+
+    def focus_followup_actions(self, candidate, gaps, resume_options):
+        resumable = set(resume_options)
+        followups = []
+        for gap in gaps:
+            can_resume = gap["id"] in resumable
+            test_id = gap.get("test_id")
+            item = {key: gap[key] for key in
+                    ("id", "hypothesis_id", "kind", "question", "method", "advance_if", "hold_if")}
+            if "stop_if" in gap:
+                item["stop_if"] = gap["stop_if"]
+            item["can_resume"] = can_resume
+            if test_id:
+                test = candidate["tests"][test_id]
+                item["test_id"] = test_id
+                if "result" in test:
+                    item.update(task="review_result", outcome=test["result"]["outcome"])
+                elif "started_at" in test:
+                    item["task"] = "await_result"
+                else:
+                    missing = self.missing_test_approvals(candidate, test_id)
+                    item.update(task="request_approval" if missing else "start_test", missing_approvals=missing)
+            elif can_resume:
+                item["task"] = "resume_focus"
+            else:
+                continue
+            followups.append(item)
+        return followups
+
     def next(self, now):
         if self.finished:
-            result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished}
+            result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished,
+                      "triage": {c["id"]: self.research_triage(c) for c in self.candidates.values()},
+                      "validation_leads": self.validation_leads()}
             if self.focus:
                 candidate = next(iter(self.candidates.values()), None)
                 result["followups"] = list(candidate.get("focus_gaps", {}).values()) if candidate else []
@@ -742,6 +878,15 @@ class Run:
                 result["resume_options"] = [gap["id"] for gap in result["followups"] if gap["id"] not in used
                                             and self.finished["count"] == 0 and candidate["status"] == "HOLD" and
                                             self.has_focus_session_slot()]
+                result["followup_actions"] = []
+                if candidate and candidate["status"] == "HOLD":
+                    result["followup_actions"] = self.focus_followup_actions(
+                        candidate, result["followups"], result["resume_options"])
+                    if candidate.get("research_priority"):
+                        triage = result["triage"][candidate["id"]]
+                        result["followup_actions"] = [
+                            row for row in result["followup_actions"] if row["id"] == triage.get("gap_id") or
+                            row["task"] in {"await_result", "review_result"}]
             return result
         if len(self.shortlist()) == self.budget["max_shortlist"]:
             return {"task": "finish", "reason": "shortlist_cap"}
@@ -750,7 +895,8 @@ class Run:
             return {"task": "finish", "reason": stop}
         active = [c for c in self.candidates.values() if c["status"] == "ACTIVE"]
         held = [c["id"] for c in self.candidates.values() if c["round"] == self.rounds and
-                c["status"] == "HOLD" and c["reinforcements"] < self.budget["max_reinforcements_per_candidate"]]
+                c["status"] == "HOLD" and c["reinforcements"] < self.budget["max_reinforcements_per_candidate"] and
+                c.get("research_priority", {}).get("outcome") != "PARK"]
         if active:
             c = active[0]
             if self.focus:
@@ -767,6 +913,8 @@ class Run:
                     task = "competition_gap"
             result = {"task": task, "candidate": c["id"], "reinforcement_options": held,
                       "web_calls_remaining": self.budget["max_web_calls"] - self.session_web_calls}
+            if triage := self.research_triage(c):
+                result["triage"] = {c["id"]: triage}
             if task == "competition":
                 result["initial_queries"] = competition_queries(c["name"]) or competition_queries(c["key"])
             elif task == "competition_gap":
@@ -794,6 +942,8 @@ class Run:
                   "session": len(self.focus_sessions) + 1, "gates": {key: c["gates"][key] for key in ("G1", "G2")},
                   "web_by_phase_remaining": {key: limit - self.web_by_phase[key]
                                               for key, limit in self.focus["web_by_phase"].items()}}
+        if triage := self.research_triage(c):
+            result["triage"] = {c["id"]: triage}
         gap = c.get("active_focus_gap")
         if gap:
             result["active_followup"] = c["focus_gaps"][gap]
@@ -827,4 +977,5 @@ class Run:
 GLOBAL_ACTIONS = {"add_round", "reserve_web", "finish", "failure", "resume_focus"}
 ACTIONS = GLOBAL_ACTIONS | {"assumption", "evidence", "invalidate", "competition", "mine", "evaluate",
                            "audit", "disposition", "reinforce", "reopen", "approve", "plan", "lock_test",
-                           "start_test", "result", "build_ready", "validation_decision", "focus_gap"}
+                           "start_test", "result", "build_ready", "validation_decision", "focus_gap", "research_priority",
+                           "validation_lead"}

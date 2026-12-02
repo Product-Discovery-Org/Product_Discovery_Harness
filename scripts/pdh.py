@@ -78,6 +78,27 @@ def report(run):
              f"종료 사유 `{run.finished['reason']}`", ""]
     if not candidates:
         lines.append("이번 실행에서 모든 Shortlist Gate 조건을 충족한 후보가 없었습니다.")
+    leads = run.validation_leads()
+    if leads:
+        lines.extend(["", "## 우선 검증 후보", ""])
+        for lead in leads:
+            lines.extend([f"- **{lead['name']}** · {lead['segment']}",
+                          f"  - 확인 질문 {lead['question']}", f"  - 확인 경로 {lead['target']}",
+                          f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}",
+                          f"  - 관련 근거 {', '.join(lead['evidence_ids'])}"])
+    if run.candidates:
+        labels = {"REFINE": "구체화", "CHECK_ONCE": "한 번 더 확인", "PARK": "보류하고 다음 후보로", "DROP": "드랍"}
+        lines.extend(["", "## 조사 판단", ""])
+        for c in run.candidates.values():
+            triage = run.research_triage(c)
+            if triage is None:
+                continue
+            lines.append(f"- **{c['name']} · {labels[triage['outcome']]}** · {triage['reason']}")
+            for key, label in (("question", "확인 질문"), ("target", "확인 경로"), ("reopen_if", "다시 볼 조건")):
+                if key in triage:
+                    lines.append(f"  - {label} {triage[key]}")
+            if triage.get("evidence_ids"):
+                lines.append(f"  - 관련 근거 {', '.join(triage['evidence_ids'])}")
     for c in candidates:
         lines.extend([f"## {c['name']}", ""])
         references = set()
@@ -129,7 +150,13 @@ def report(run):
                 gaps = c.get("focus_gaps", {})
                 used = {session["gap_id"] for session in run.focus_sessions}
                 current_gaps = [gap for key, gap in gaps.items() if key not in used]
-                lines.extend(["", "#### 다음 검증", ""])
+                priority = c.get("research_priority")
+                if priority:
+                    triage = run.research_triage(c)
+                    if triage.get("gap_id"):
+                        current_gaps = [gap for gap in current_gaps if gap["id"] == triage["gap_id"]]
+                heading = "재개 시 확인할 기준" if priority and triage["outcome"] == "PARK" else "다음 검증"
+                lines.extend(["", f"#### {heading}", ""])
                 if not run.has_focus_session_slot():
                     lines.extend(["세션 한도에 도달했습니다. 추가 집중 조사는 새 실행에서 진행하세요.", ""])
                 elif not current_gaps:
@@ -138,6 +165,8 @@ def report(run):
                     lines.extend([f"- **{gap['id']}** {gap['question']}", f"  - 방법 {gap['method']}",
                                   f"  - 다음 검토 조건 {gap['advance_if']}",
                                   f"  - 보류 조건 {gap['hold_if']}"])
+                    if "stop_if" in gap:
+                        lines.append(f"  - 중단 조건 {gap['stop_if']}")
                     if gap["evidence_ids"]:
                         sources = []
                         for evidence_id in gap["evidence_ids"]:
@@ -153,6 +182,53 @@ def report(run):
                         test = c["tests"][gap["test_id"]]
                         lines.append(f"  - 검증 카드 `{gap['test_id']}` · 판정 "
                                      f"`{test.get('result', {}).get('outcome', 'WAITING_FOR_EVIDENCE')}`")
+    return "\n".join(lines) + "\n"
+
+
+def interview_handoff(run, candidate_id, test_id):
+    candidate = run.candidates.get(candidate_id)
+    require(candidate is not None, "Unknown candidate")
+    test = candidate["tests"].get(test_id)
+    require(test and test["scope"] == "evidence_only" and test["card"]["metric_kind"] == "problem_behavior",
+            "Lock an evidence_only problem_behavior test before preparing its interview handoff")
+    card = test["card"]
+    missing = run.missing_test_approvals(candidate, test_id)
+    if "result" in test:
+        status = f"결과 기록 완료 `{test['result']['outcome']}`"
+    elif "started_at" in test:
+        status = "시작 기록 완료 · 관찰 수집 단계"
+    elif missing:
+        status = "승인 대기"
+    else:
+        status = "승인 기록 확인 · `start_test` 이벤트 필요"
+    lines = [f"# {candidate['name']} 고객 인터뷰 준비", "", f"- 검증 카드 `{test_id}` · {status}"]
+    if missing:
+        lines.append("- 필요한 승인 " + ", ".join(f"`{action}`" for action in missing))
+    lines.extend([f"- 잠긴 기준 digest `{test['digest']}`",
+                  "- 모집 문안은 초안입니다. 해당 승인을 기록하고 `start_test`를 적용한 뒤 모집과 관찰을 진행합니다.",
+                  "", "## 연구 질문과 모집 조건", ""])
+    for key in card["hypothesis_ids"]:
+        lines.append(f"- **{key}** {candidate['assumptions'][key]['claim']}")
+    for label, key in (("대상", "segment"), ("모집 경로", "recruitment"), ("분모", "denominator"),
+                       ("제외 기준", "exclusions"), ("최소 유효 표본", "n_min"), ("기간", "duration"),
+                       ("담당", "owner"), ("실험 비용(원)", "cost_krw"), ("관찰 방법", "method")):
+        lines.append(f"- {label} · {card[key]}")
+    lines.extend(["", "## 모집 문안 초안", "",
+                  "> 안녕하세요. [대상 과업]을 최근에 직접 해보신 분의 경험을 듣고 있습니다. 당시 어떤 순서로 진행했고 어떤 도구를 사용했는지 [소요 시간] 정도 이야기 나누고 싶습니다. 관심이 있으시면 가능한 시간을 알려주세요.",
+                  "", "## 인터뷰 질문", "",
+                  "1. [대상 과업]을 가장 최근에 직접 했던 때를 떠올려 주세요. 언제였고 어떻게 시작했나요?",
+                  "2. 처음부터 끝까지 어떤 순서로 진행했나요? 계획과 달라진 일이 있었다면 그때 무엇을 했나요?",
+                  "3. 어떤 도구나 방법을 실제로 썼나요? 공유할 수 있는 기록이 있다면 민감한 부분을 가리고 보여주실 수 있나요?",
+                  "4. 각각에 시간이나 비용을 얼마나 썼나요? 최종적으로 어떻게 끝났나요?",
+                  "5. 같은 일을 수월하게 마쳤던 최근 사례가 있다면 무엇이 달랐나요?",
+                  "", "## 관찰 기록과 사전 판정 기준", "",
+                  "- 익명 참여자 ID, 관찰일, 사건일, 대상 조건, 실제 행동·대안·결과, 시간·비용, 반례와 로컬 원자료 위치를 기록합니다. 같은 참여자의 사건은 같은 독립 그룹으로 연결합니다.",
+                  "- 관찰 결과를 기록할 때 `experiment_id`에 카드 ID를 연결합니다. 의견과 과거에 한 행동을 구분합니다.",
+                  f"- 측정값 · {card['metric']}",
+                  f"- 성공 · {card['success_min']} 이상 · {card['success_rule']}",
+                  f"- 실패 · {card['failure_max']} 이하 · {card['failure_rule']}",
+                  f"- 유효성 조건 · {card['validity']}",
+                  f"- 중단 조건 · {card['stop']}"])
     return "\n".join(lines) + "\n"
 
 
@@ -186,6 +262,11 @@ def main():
     out = sub.add_parser("report")
     out.add_argument("run")
     out.add_argument("--output", type=Path)
+    handoff = sub.add_parser("handoff", help="Prepare an interview from a locked evidence-only card")
+    handoff.add_argument("run")
+    handoff.add_argument("--candidate", required=True)
+    handoff.add_argument("--test", required=True)
+    handoff.add_argument("--output", type=Path)
     queries = sub.add_parser("queries")
     queries.add_argument("market")
     tree = sub.add_parser("tree", help="Compare separate focus runs in a single market")
@@ -245,21 +326,28 @@ def main():
             print(as_json(run.next(now())), end="")
         elif args.command == "view":
             selected = run.candidates[args.candidate] if args.candidate else None
-            payload = {**selected, "execution_status": execution_status(selected)} if selected else {
+            payload = {**selected, "execution_status": execution_status(selected),
+                       "triage": run.research_triage(selected)} if selected else {
                 "id": data["id"], "mode": run.mode, "budget": run.budget, "web_calls": run.web_calls,
                 "rounds": run.rounds, "event_count": run.event_count, "finished": run.finished,
                 "candidates": [{**{field: c[field] for field in ("id", "name", "stage", "status", "gates",
                                                                  "reviews", "fingerprint", "reason")},
-                                "execution_status": execution_status(c)} for c in run.candidates.values()],
+                                "execution_status": execution_status(c), "triage": run.research_triage(c)}
+                               for c in run.candidates.values()],
                 "decision_log": run.decision_log, "failure_log": run.failure_log,
+                "validation_leads": run.validation_leads(),
             }
             if run.focus and not selected:
                 payload.update(focus=run.focus, focus_sessions=run.focus_sessions,
                                session_web_calls=run.session_web_calls, web_by_phase=run.web_by_phase)
             print(as_json(payload), end="")
-        elif args.command == "report":
-            content = report(run)
+        elif args.command in {"report", "handoff"}:
+            content = (report(run) if args.command == "report" else
+                       interview_handoff(run, args.candidate, args.test))
             if args.output:
+                if args.command == "handoff":
+                    require(not args.output.resolve().is_relative_to(state_dir.resolve()),
+                            "Save the handoff outside the state directory")
                 write(args.output, content)
                 print(args.output)
             else:

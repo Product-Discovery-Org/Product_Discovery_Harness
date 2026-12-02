@@ -1,0 +1,29 @@
+name: PDH checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Run repository and vendor checks
+        run: |
+          python3 -B -m unittest discover -s tests -v
+          python3 -B -m unittest discover -s vendor/pdh-v1.0.0/evals -v
+          python3 -B vendor/pdh-v1.0.0/scripts/validate_bundle.py
+      - name: Check that local research files are untracked
+        run: |
+          tracked=$(git ls-files -- 'state/*' ':!state/README.md' research/raw reports/runs candidates/runs config/founder.local.json)
+          if [ -n "$tracked" ]; then
+            echo 'Local research or founder files are tracked.'
+            exit 1
+          fi
