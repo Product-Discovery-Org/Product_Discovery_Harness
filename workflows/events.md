@@ -78,3 +78,11 @@ python3 scripts/pdh.py export-legacy RUN --output-dir /path/to/legacy-state
 - deployment의 scope는 실제 사용자 승인에 명시된 배포 대상이다. 개발 승인이 선행한다.
 
 CLI는 GitHub 또는 ChatGPT 신원·권한 서비스 없이 동작한다. 승인 출처가 사실인지 확인할 책임은 실행자에게 있다. 로컬 파일 직접 편집 및 외부 웹 도구의 우회 호출을 OS 수준에서 차단하지 않는다.
+
+## 조사 중 추천과 진행 집계
+
+`next`와 이벤트 적용 직후의 출력은 기존 `task`와 함께 선택적인 `recommended_action`을 표시한다. 가설에 연결된 유효한 관찰을 방금 적용했다면 `review_observations`로 원문을 검토한다. 우선 검증 후보 또는 근거 검증 카드를 방금 기록했다면 해당 질문이나 카드의 다음 행동을 확인한다. 예약만 기록한 경우 새 관찰 검토를 제안하지 않는다. 명시적 `PARK` 상태인 진행 중 후보에는 종료 처리를 제안한다.
+
+종료 출력의 `recommended_action`은 선택된 후속 질문이나 카드의 다음 행동을 보여준다. 종료한 자동 탐색의 우선 검증 후보는 새 집중 탐색에서 이어갈 수 있다. `tree`는 시작·승인·결과 검토가 필요한 추천 카드가 있으면 `review_followup`으로 표시한다.
+
+`view`의 `research_progress`는 첫 판단 이벤트, 그때까지 예약한 웹 입력과 일지의 시작 이후 경과 초, 카드 잠금·시작·결과 수와 현재 중단 후보 수를 제공한다. 첫 판단은 disposition, research_priority, validation_lead, lock_test 중 첫 이벤트다. 해당 이벤트가 없는 일지의 first_decision은 null이다. 기록 시점 사이의 경과이며 사람의 작업 시간을 나타내지 않는다.

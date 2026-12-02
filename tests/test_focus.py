@@ -58,6 +58,31 @@ class FocusTests(unittest.TestCase):
         self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
         self.assertEqual(["competition"], run.next(START)["parallel_tasks"])
 
+    def test_first_observation_changes_next_before_budget_or_finish(self):
+        f = FocusFixture().begin()
+        reserved = f.add("reserve_web", count=2, phase="customer", purpose="First source batch")
+        self.assertNotIn("recommended_action", reserved.next(START))
+        self.assertIsNone(reserved.research_progress()["first_decision"])
+
+        f.source_setup()
+        action = f.run().next(START)["recommended_action"]
+        self.assertEqual("review_observations", action["task"])
+        self.assertIn("p1", action["evidence_ids"])
+        self.assertIsNone(f.run().research_progress()["first_decision"])
+
+        locked = f.event("lock_test", test_id="pilot", scope="evidence_only",
+                         card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        self.assertEqual("request_approval", locked.next(START)["recommended_action"]["task"])
+        progress = locked.research_progress()
+        self.assertEqual(2, progress["first_decision"]["web_inputs"])
+        self.assertEqual("lock_test", progress["first_decision"]["event"])
+        self.assertEqual((1, 0, 0), tuple(progress[key] for key in
+                         ("tests_locked", "tests_started", "tests_with_result")))
+
+        parked = f.event("research_priority", outcome="PARK", reason="No reachable participants",
+                         reopen_if="Eligible customer becomes reachable")
+        self.assertEqual("close_parked_candidate", parked.next(START)["recommended_action"]["task"])
+
     def test_triage_requires_a_specific_check_and_parks_after_that_session(self):
         f = FocusFixture().begin().source_setup()
         f.gap(stop_if="Direct records show that the existing method resolves the task.")
@@ -220,17 +245,18 @@ class FocusTests(unittest.TestCase):
         f = FocusFixture().begin().source_setup()
         test = card(metric_kind="problem_behavior", feature_ids=[], contact_required=True)
         f.event("lock_test", test_id="initial", scope="evidence_only", card=test)
+        f.gap(key="web-alternative")
         f.gap(test_id="initial")
         run = f.close()
         self.assertEqual([], run.shortlist())
         self.assertIn("최종 후보 0개", report(run))
         self.assertIn("Does it happen more than once?", report(run))
-        self.assertIn("WAITING_FOR_EVIDENCE", report(run))
-        step, = run.next(START)["followup_actions"]
+        self.assertIn("승인 대기", report(run))
+        step = run.next(START)["recommended_action"]
         self.assertEqual(("request_approval", "initial"), (step["task"], step["test_id"]))
         self.assertEqual(["experiment_execution", "customer_contact"], step["missing_approvals"])
         approved = f.approve("experiment_execution", "initial")
-        self.assertEqual(["customer_contact"], approved.next(START)["followup_actions"][0]["missing_approvals"])
+        self.assertEqual(["customer_contact"], approved.next(START)["recommended_action"]["missing_approvals"])
         with self.assertRaisesRegex(Invalid, "customer contact"):
             f.event("start_test", test_id="initial",
                     criteria_digest=run.candidates["fixture"]["tests"]["initial"]["digest"])
@@ -270,7 +296,11 @@ class FocusTests(unittest.TestCase):
         content = report(f.close())
         self.assertIn("웹 입력 누적 6개 · 이번 세션 3개", content)
         self.assertIn("단계별 웹 입력 누적 · 초기 탐색 0개 · 경쟁 0개 · 고객 5개 · 후속 1개", content)
-        self.assertIn("[p1](https://example.invalid/p1), private, interview, invalidated (무효)", content)
+        self.assertIn("[p1](https://example.invalid/p1) · 2026-12-01", content)
+        self.assertIn("Invented observation", content)
+        self.assertIn("관련 근거 private", content)
+        self.assertIn("관련 근거 interview", content)
+        self.assertNotIn("invalidated", content)
         self.assertNotIn("private interview notes", content)
         self.assertNotIn("https://example.invalid/interview", content)
         self.assertNotIn("https://example.invalid/invalidated", content)
