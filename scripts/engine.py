@@ -871,6 +871,15 @@ class Run:
     def available_focus_gap(self, gap_id):
         return self.has_focus_session_slot() and all(session["gap_id"] != gap_id for session in self.focus_sessions)
 
+    def test_action(self, candidate, test_id):
+        test = candidate["tests"][test_id]
+        if "result" in test:
+            return {"task": "review_result", "outcome": test["result"]["outcome"]}
+        if "started_at" in test:
+            return {"task": "await_result"}
+        missing = self.missing_test_approvals(candidate, test_id)
+        return {"task": "request_approval" if missing else "start_test", "missing_approvals": missing}
+
     def focus_followup_actions(self, candidate, gaps, resume_options):
         resumable = set(resume_options)
         followups = []
@@ -883,15 +892,7 @@ class Run:
                 item["stop_if"] = gap["stop_if"]
             item["can_resume"] = can_resume
             if test_id:
-                test = candidate["tests"][test_id]
-                item["test_id"] = test_id
-                if "result" in test:
-                    item.update(task="review_result", outcome=test["result"]["outcome"])
-                elif "started_at" in test:
-                    item["task"] = "await_result"
-                else:
-                    missing = self.missing_test_approvals(candidate, test_id)
-                    item.update(task="request_approval" if missing else "start_test", missing_approvals=missing)
+                item.update(test_id=test_id, **self.test_action(candidate, test_id))
             elif can_resume:
                 item["task"] = "resume_focus"
             else:
@@ -919,6 +920,23 @@ class Run:
                         result["followup_actions"] = [
                             row for row in result["followup_actions"] if row["id"] == triage.get("gap_id") or
                             row["task"] in {"await_result", "review_result"}]
+                if candidate:
+                    triage = result["triage"][candidate["id"]] or {}
+                    actions = result["followup_actions"]
+                    if candidate.get("research_priority", {}).get("outcome") == "PARK":
+                        actions = [row for row in actions if row["task"] in {"await_result", "review_result"}]
+                    selected = next((row for row in actions if row["id"] == triage.get("gap_id")), None)
+                    if selected is None:
+                        cards = [row for row in actions if "test_id" in row]
+                        if len(cards) == 1:
+                            selected = cards[0]
+                        elif len(actions) == 1:
+                            selected = actions[0]
+                    if selected:
+                        result["recommended_action"] = {"candidate": candidate["id"], **selected}
+            elif result["validation_leads"] and not result["shortlist"]:
+                lead = result["validation_leads"][0]
+                result["recommended_action"] = {"task": "prepare_focus", **lead}
             return result
         if len(self.shortlist()) == self.budget["max_shortlist"]:
             return {"task": "finish", "reason": "shortlist_cap"}

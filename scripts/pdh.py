@@ -73,6 +73,41 @@ def execution_status(candidate):
     return "READY"
 
 
+def test_status(action):
+    task = action["task"]
+    if task == "review_result":
+        return f"결과 기록 완료 `{action['outcome']}`"
+    return {
+        "await_result": "시작 기록 완료 · 관찰 수집 단계",
+        "request_approval": "승인 대기",
+        "start_test": "승인 기록 확인 · `start_test` 이벤트 필요",
+    }[task]
+
+
+def public_evidence(candidate, ids):
+    ledger = candidate["ledger"]
+    lines = []
+    for key in ids:
+        row = ledger[key]
+        if not usable(row):
+            continue
+        if row["url"] and row["level"] <= 2 and not row["experiment_id"] and row["kind"] in {
+            "official", "market_signal", "public_experience", "observed_workaround",
+        }:
+            date = row["observed_at"] or row.get("observed_month")
+            when = f" · {date}" if date else ""
+            lines.append(f"  - [{key}]({row['url']}){when} · {row['locator']} · {row['observation']}")
+            if row["limitations"]:
+                lines.append(f"    - 한계 {row['limitations']}")
+        else:
+            lines.append(f"  - 관련 근거 {key}")
+    counters = dict.fromkeys(counter for key in ids if usable(ledger[key])
+                             for counter in ledger[key]["counter_evidence_ids"] if usable(ledger[counter]))
+    if counters:
+        lines.append("  - 반례 근거 " + ", ".join(counters))
+    return lines
+
+
 def report(run):
     require(run.finished, "Close the discovery run before publishing the shortlist")
     headings = ["서비스", "고객과 실제 문제", "국내 경쟁자와 대체재", "차별화 가설", "BM 가설",
@@ -82,14 +117,31 @@ def report(run):
              f"종료 사유 `{run.finished['reason']}`", ""]
     if not candidates:
         lines.append("이번 실행에서 모든 Shortlist Gate 조건을 충족한 후보가 없었습니다.")
+    recommended = run.next(run.now).get("recommended_action")
+    if recommended:
+        task = recommended["task"]
+        candidate = run.candidates[recommended["candidate"]]
+        lines.extend(["", "## 추천 행동", ""])
+        if "test_id" in recommended:
+            lines.append(f"- **{candidate['name']}** · 카드 `{recommended['test_id']}` · {test_status(recommended)}")
+            if task == "request_approval":
+                if candidate["tests"][recommended["test_id"]]["card"]["contact_required"]:
+                    lines.append("  - 실제 접근 가능한 모집 경로를 확인합니다.")
+                approvals = ", ".join(f"`{action}`" for action in recommended["missing_approvals"])
+                lines.append(f"  - 필요한 승인 {approvals}")
+        elif task == "prepare_focus":
+            lines.append(f"- **{candidate['name']}**의 확인 질문을 새 집중 탐색에서 검토합니다.")
+        elif task == "resume_focus":
+            lines.append(f"- **{candidate['name']}** · 후속 질문 `{recommended['id']}`로 집중 탐색 재개")
     leads = run.validation_leads()
+    lead_questions = {lead["candidate"]: lead["question"] for lead in leads}
     if leads:
         lines.extend(["", "## 우선 검증 후보", ""])
         for lead in leads:
             lines.extend([f"- **{lead['name']}** · {lead['segment']}",
                           f"  - 확인 질문 {lead['question']}",
-                          f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}",
-                          f"  - 관련 근거 {', '.join(lead['evidence_ids'])}"])
+                          f"  - 다음 검토 조건 {lead['advance_if']}", f"  - 중단 조건 {lead['stop_if']}"])
+            lines.extend(public_evidence(run.candidates[lead["candidate"]], lead["evidence_ids"]))
     if run.candidates:
         labels = {"REFINE": "구체화", "CHECK_ONCE": "한 번 더 확인", "AWAIT_RESULT": "결과 대기",
                   "PARK": "보류하고 다음 후보로", "DROP": "드랍"}
@@ -100,10 +152,10 @@ def report(run):
                 continue
             lines.append(f"- **{c['name']} · {labels[triage['outcome']]}** · {triage['reason']}")
             for key, label in (("question", "확인 질문"), ("reopen_if", "다시 볼 조건")):
-                if key in triage:
+                if key in triage and (key != "question" or triage[key] != lead_questions.get(c["id"])):
                     lines.append(f"  - {label} {triage[key]}")
-            if triage.get("evidence_ids"):
-                lines.append(f"  - 관련 근거 {', '.join(triage['evidence_ids'])}")
+            if c["id"] not in lead_questions or triage.get("question") != lead_questions[c["id"]]:
+                lines.extend(public_evidence(c, triage.get("evidence_ids", [])))
     for c in candidates:
         lines.extend([f"## {c['name']}", ""])
         references = set()
@@ -155,38 +207,29 @@ def report(run):
                 gaps = c.get("focus_gaps", {})
                 used = {session["gap_id"] for session in run.focus_sessions}
                 current_gaps = [gap for key, gap in gaps.items() if key not in used]
-                priority = c.get("research_priority")
-                if priority:
-                    triage = run.research_triage(c)
-                    if triage.get("gap_id"):
-                        current_gaps = [gap for gap in current_gaps if gap["id"] == triage["gap_id"]]
-                heading = "재개 시 확인할 기준" if priority and triage["outcome"] == "PARK" else "다음 검증"
+                triage = run.research_triage(c)
+                if triage.get("gap_id"):
+                    current_gaps = [gaps[triage["gap_id"]]]
+                heading = "재개 시 확인할 기준" if triage["outcome"] == "PARK" else "다음 검증"
                 lines.extend(["", f"#### {heading}", ""])
                 if not run.has_focus_session_slot():
                     lines.extend(["세션 한도에 도달했습니다. 추가 집중 조사는 새 실행에서 진행하세요.", ""])
                 elif not current_gaps:
                     lines.append("새 후속 검증이 등록되면 같은 실행에서 이어갈 수 있습니다.")
                 for gap in current_gaps:
-                    lines.extend([f"- **{gap['id']}** {gap['question']}", f"  - 방법 {gap['method']}",
+                    shown_questions = (lead_questions.get(c["id"]), triage.get("question"))
+                    question = "" if gap["question"] in shown_questions else f" {gap['question']}"
+                    lines.extend([f"- **{gap['id']}**{question}", f"  - 방법 {gap['method']}",
                                   f"  - 다음 검토 조건 {gap['advance_if']}",
                                   f"  - 보류 조건 {gap['hold_if']}"])
                     if "stop_if" in gap:
                         lines.append(f"  - 중단 조건 {gap['stop_if']}")
-                    if gap["evidence_ids"]:
-                        sources = []
-                        for evidence_id in gap["evidence_ids"]:
-                            row = c["ledger"][evidence_id]
-                            if row["invalidated"]:
-                                sources.append(f"{evidence_id} (무효)")
-                            elif row["url"] and usable(row) and row["level"] <= 2 and not row["experiment_id"]:
-                                sources.append(f"[{evidence_id}]({row['url']})")
-                            else:
-                                sources.append(evidence_id)
-                        lines.append(f"  - 관련 근거 {', '.join(sources)}")
+                    if gap["question"] != lead_questions.get(c["id"]):
+                        lines.extend(public_evidence(c, gap["evidence_ids"]))
                     if gap.get("test_id"):
-                        test = c["tests"][gap["test_id"]]
-                        lines.append(f"  - 검증 카드 `{gap['test_id']}` · 판정 "
-                                     f"`{test.get('result', {}).get('outcome', 'WAITING_FOR_EVIDENCE')}`")
+                        test_id = gap["test_id"]
+                        if not recommended or test_id != recommended.get("test_id"):
+                            lines.append(f"  - 검증 카드 `{test_id}` · {test_status(run.test_action(c, test_id))}")
     return "\n".join(lines) + "\n"
 
 
@@ -198,15 +241,9 @@ def interview_handoff(run, candidate_id, test_id):
             "Lock an evidence_only problem_behavior test before preparing its interview handoff")
     card = test["card"]
     require(card["contact_required"], "Interview handoff requires a card with contact_required=true")
-    missing = run.missing_test_approvals(candidate, test_id)
-    if "result" in test:
-        status = f"결과 기록 완료 `{test['result']['outcome']}`"
-    elif "started_at" in test:
-        status = "시작 기록 완료 · 관찰 수집 단계"
-    elif missing:
-        status = "승인 대기"
-    else:
-        status = "승인 기록 확인 · `start_test` 이벤트 필요"
+    action = run.test_action(candidate, test_id)
+    missing = action.get("missing_approvals", [])
+    status = test_status(action)
     lines = [f"# {candidate['name']} 고객 인터뷰 준비", "", f"- 검증 카드 `{test_id}` · {status}"]
     if missing:
         lines.append("- 필요한 승인 " + ", ".join(f"`{action}`" for action in missing))
