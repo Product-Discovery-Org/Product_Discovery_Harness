@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -11,15 +11,82 @@ from engine import POLICY, ROOT
 from evidence import Invalid
 from fixture_data import START, Fixture, alternative, candidate, mark, sample
 from pdh import report
+from test_focus import FocusFixture
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_one_local_case_can_be_reported_before_shortlist_gates(self):
+        f = Fixture(max_rounds=1).begin().source_setup(rows=[sample("p1"), sample("foreign", segment="US customer")])
+        fields = {"hypothesis_id": "problem", "signal": "problem", "question": "Does this recur?",
+                  "target": "Another operator doing this task", "advance_if": "A second operator reports the loss",
+                  "stop_if": "Existing process covers the full task"}
+        with self.assertRaisesRegex(Invalid, "current, dated customer behavior"):
+            f.event("validation_lead", evidence_ids=["foreign"], **fields)
+        run = f.event("validation_lead", evidence_ids=["p1"], **fields)
+        self.assertEqual([], run.shortlist())
+        self.assertTrue(all(status == "HOLD" for status in run.candidates["fixture"]["gates"].values()))
+        f.event("disposition", outcome="HOLD", code="insufficient_evidence", reason="Need a second source",
+                evidence_ids=["p1"])
+        run = f.add("finish", reason="round_budget")
+        lead, = run.next(START)["validation_leads"]
+        self.assertEqual(["p1"], lead["evidence_ids"])
+        self.assertIn("우선 검증 후보", report(run))
+        self.assertIn("최종 후보 0개", report(run))
+        parked = f.event("research_priority", outcome="PARK", reason="Route no longer available",
+                         reopen_if="A second operator is reachable")
+        self.assertEqual([], parked.next(START)["validation_leads"])
+
     def test_domestic_audit_cannot_be_skipped(self):
         f = Fixture().begin().source_setup()
         with self.assertRaisesRegex(Invalid, "Blocked stage"):
             f.audit()
         with self.assertRaisesRegex(Invalid, "eight domestic"):
             f.compete(channels={})
+
+    def test_next_shows_pending_reinforcement_for_held_candidate(self):
+        for max_rounds, task in ((2, "scan"), (1, "finish")):
+            with self.subTest(task=task):
+                f = Fixture(max_rounds=max_rounds, min_candidates_per_round=1).begin().source_setup()
+                f.event("disposition", outcome="HOLD", code="insufficient_evidence", reason="Need detail",
+                        evidence_ids=[])
+                run = f.event("research_priority", outcome="CHECK_ONCE", reason="Check a recent case",
+                              question="What did the customer do?", target="Public interview",
+                              reopen_if="An independent customer describes the task")
+                step = run.next(START)
+                self.assertEqual(task, step["task"])
+                self.assertEqual(["fixture"], step["reinforcement_options"])
+                self.assertEqual("CHECK_ONCE", step["triage"]["fixture"]["outcome"])
+
+    def test_new_research_events_upgrade_legacy_journals_on_successful_write(self):
+        for fixture in (Fixture(), FocusFixture()):
+            with self.subTest(mode=fixture.journal["mode"]), TemporaryDirectory() as temp:
+                fixture.begin().source_setup()
+                journal = Path(temp) / "test.json"
+                fixture.journal["created_at"] = (
+                    datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+                for offset, event in enumerate(fixture.journal["events"]):
+                    event["at"] = (datetime.fromisoformat(fixture.journal["created_at"])
+                                   + timedelta(seconds=offset)).isoformat()
+                journal.write_text(json.dumps(fixture.journal), encoding="utf-8")
+                original = journal.read_bytes()
+                cli = [sys.executable, "-B", str(ROOT / "scripts/pdh.py"), "--state-dir", temp]
+                subprocess.run([*cli, "check", "test"], check=True, capture_output=True)
+                self.assertEqual(original, journal.read_bytes())
+                event_file = Path(temp) / "priority.json"
+                priority = {"type": "research_priority", "candidate": "fixture",
+                            "outcome": "PARK", "reason": "Need another participant"}
+                event_file.write_text(json.dumps(priority), encoding="utf-8")
+                rejected = subprocess.run([*cli, "apply", "test", str(event_file)], capture_output=True)
+                self.assertNotEqual(0, rejected.returncode)
+                self.assertEqual(original, journal.read_bytes())
+                priority["reopen_if"] = "A participant can provide an observed case"
+                event_file.write_text(json.dumps(priority), encoding="utf-8")
+                subprocess.run([*cli, "apply", "test", str(event_file)], check=True, capture_output=True)
+                updated = json.loads(journal.read_bytes())
+                self.assertEqual("1.3", updated["schema"])
+                self.assertEqual(fixture.journal["events"], updated["events"][:-1])
+                self.assertEqual(fixture.journal["mode"], updated["mode"])
+                subprocess.run([*cli, "check", "test"], check=True, capture_output=True)
 
     def test_foreign_existence_alone_is_not_a_disposition(self):
         f = Fixture().begin().source_setup()

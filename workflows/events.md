@@ -4,6 +4,8 @@
 
 집중 모드의 일지는 `schema: "1.2"`, `mode: "focus"`와 해당 실행의 시장·세션 수·분류별 예산을 담은 `focus`를 추가한다. 기존 1.1 일지는 그대로 재생한다.
 
+`research_priority` 또는 `validation_lead`가 들어 있는 일지는 CLI에서 성공적으로 저장할 때 기존 모드를 유지하며 `schema: "1.3"`으로 기록한다. 이전 1.1·1.2 일지도 새 CLI에서 읽을 수 있다. 이 이벤트가 들어 있는 일지는 이전 실행 파일로 롤백할 경우 읽을 수 없으므로, 해당 일지나 진행 중인 검증은 호환 버전에서 이어간다. 이전 버전으로 재개해야 한다면 이벤트 기록 전 백업을 별도 상태 디렉터리에서 사용한다.
+
 이벤트 파일은 JSON 객체로 작성한다. `type` 이외의 데이터는 아래 표를 따른다. 후보 이벤트에는 `candidate` ID를 넣는다. `at`은 CLI가 생성한다. `approve` 이벤트는 승인 전용 명령으로 기록한다.
 
 | 이벤트 | 데이터 |
@@ -20,7 +22,9 @@
 | `reinforce`, `reopen` | 각각 gap과 target, 또는 reason. 보강 이후 신규 독립 원문을 ledger에 추가한 뒤 reopen을 제출한다. |
 | `invalidate` | id, reason. 무효화된 행을 보존하고 후속 Gate를 다시 HOLD로 둔다. |
 | `finish` | reason(shortlist_cap, inventory_exhausted, round_budget, web_budget, event_budget, time_budget, 집중 모드의 focus_review). 프로그램이 종료 조건을 확인한다. |
-| `focus_gap` | 집중 실행 후속 검증. id, hypothesis_id, kind(competition/customer/counterevidence/access), question, method, advance_if, hold_if, evidence_ids, 필요하면 evidence_only test_id. |
+| `focus_gap` | 집중 실행 후속 검증. id, hypothesis_id, kind(competition/customer/counterevidence/access), question, method, advance_if, hold_if, evidence_ids, 필요하면 evidence_only test_id와 유효한 반증을 정의하는 stop_if. |
+| `research_priority` | 조사 우선순위. outcome(CHECK_ONCE/PARK), reason, reopen_if, 선택 evidence_ids. CHECK_ONCE에는 question, 접근 가능한 target, 집중 모드의 미사용 gap_id가 필요하다. 종료 뒤 보류한 집중 후보에도 기록할 수 있다. |
+| `validation_lead` | 우선 검증 후보. hypothesis_id, signal(problem/workaround), evidence_ids, question, target, advance_if, stop_if. 조사 중 후보당 1회 기록하며, 같은 고객군·가설의 날짜가 있는 현재 E2 이상 문제나 우회 행동이 한 건 이상 필요하다. |
 | `failure` | id, observed_issue, reproduction, consequence, corrective_action. |
 | `plan` | brief 객체. locator, journey, features(ID→기능 설명, 최대 3개), excluded 배열, evidence_ids. brief digest는 `view`에서 확인한다. |
 | `lock_test` | test_id, scope(product/evidence_only), card. card 키는 segment, recruitment, n_min, denominator, exclusions, duration, metric, metric_kind(problem_behavior/product_behavior/payment/repeat_use), success_min, failure_max, success_rule, failure_rule, stop, validity, owner, method, cost_krw, contact_required, hypothesis_ids, feature_ids다. 측정값이 높을수록 좋은 기준으로 정규화한다. |
@@ -32,6 +36,10 @@
 체크 객체는 `status`, `rationale`, `evidence_ids`를 가진다. G3와 Shortlist 키는 `config/policy.json`을 따른다. audit review 키는 original_access, version_recency, independence_duplicates, current_resolution, competitor_job_coverage, demand_scope, score_traceability, counter_evidence_unknowns, access_solo다. PASS에는 실제 원문 Evidence ID가 필요하다.
 
 집중 모드의 `reserve_web`은 `phase`(landscape/competition/customer/followup)를 받는다. `competition`에는 `critical_channels`(web, manual 및 과업별 필수 채널)와 `critical_unknowns`(미확인 중요 정보 배열)를 추가한다. 후속 입력의 채널을 기존 기록 위에 반영하고 경쟁군 목록은 전체 스냅샷으로 갱신한다. 보류 세션은 `resume-focus RUN --gap ID --reason REASON`으로 이어간다. [집중 탐색 예시](focus.md)
+
+`research_priority`는 조사 순서를 기록한다. `CHECK_ONCE`의 집중 질문은 `focus_gap.question`과 일치해야 한다. 연결된 검증의 시작 후 결과가 없으면 `AWAIT_RESULT`, 유효한 통과 결과가 있으면 `REFINE`으로 검토할 근거를 표시한다. 평가 진입은 G1·G2 요건을 따른다. 확인을 마쳐도 진행 조건을 충족하지 못하면 `PARK`로 표시하고, 기록된 실험 결과는 후속 행동에서 검토한다. 재개하면 이전 보류 또는 다른 질문의 우선순위는 해제하되 결정 이력은 보존한다. 자동 탐색의 보강은 `triage`와 `reinforcement_options`를, 집중 탐색의 후속 작업은 `triage`와 `followup_actions`를 함께 읽는다.
+
+`validation_leads`는 종료 후 `next`와 `view`, 보고서에서 확인한다. 기록은 고객 검증 우선순위이며 정식 쇼트리스트, Gate, 예산 종료 조건에는 영향을 주지 않는다. 보류 우선순위 `PARK`, 제외 `PARKED`, 중단 `STOP`, 정식 후보 승격, 근거 무효화가 적용되면 해당 후보를 목록에서 제거한다. 실행별 쇼트리스트 개수 설정을 우선 검증 후보의 개수 상한에도 사용한다.
 
 ## Ledger 행
 

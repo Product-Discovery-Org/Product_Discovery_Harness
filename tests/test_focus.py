@@ -58,6 +58,59 @@ class FocusTests(unittest.TestCase):
         self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
         self.assertEqual(["competition"], run.next(START)["parallel_tasks"])
 
+    def test_triage_requires_a_specific_check_and_parks_after_that_session(self):
+        f = FocusFixture().begin().source_setup()
+        f.gap(stop_if="Direct records show that the existing method resolves the task.")
+        f.gap("different-question", question="Is this also true elsewhere?")
+        f.close()
+        fields = {"outcome": "CHECK_ONCE", "reason": "Need one independent observation",
+                  "question": "Does it happen more than once?", "target": "A named public thread",
+                  "gap_id": "recent-problem", "reopen_if": "A new independent dated observation"}
+        with self.assertRaisesRegex(Invalid, "reachable target"):
+            f.event("research_priority", **{**fields, "target": "unknown"})
+        with self.assertRaisesRegex(Invalid, "registered follow-up question"):
+            f.event("research_priority", **{**fields, "gap_id": "different-question"})
+        selected = f.event("research_priority", **fields)
+        self.assertEqual("CHECK_ONCE", selected.next(START)["triage"]["fixture"]["outcome"])
+        self.assertEqual(["recent-problem"], [row["id"] for row in selected.next(START)["followup_actions"]])
+        self.assertIn("중단 조건", report(selected))
+        f.resume()
+        ended = f.close()
+        self.assertEqual("PARK", ended.next(START)["triage"]["fixture"]["outcome"])
+        self.assertEqual([], ended.next(START)["followup_actions"])
+        self.assertIn("A new independent dated observation", report(ended))
+        with self.assertRaisesRegex(Invalid, "unused focus gap"):
+            f.event("research_priority", **fields)
+
+    def test_triage_refines_after_both_gates_and_drops_on_supported_stop(self):
+        f = FocusFixture().begin().source_setup()
+        f.mine()
+        run = f.assessment()
+        self.assertEqual("REFINE", run.next(START)["triage"]["fixture"]["outcome"])
+        self.assertEqual("evaluate", run.next(START)["task"])
+        f = FocusFixture().begin().source_setup()
+        f.assessment(domestic=[alternative(coverage="full")])
+        f.event("disposition", outcome="STOP", code="domestic_task_solved",
+                reason="Fixture competitor covers the exact task", evidence_ids=["competitor"])
+        ended = f.add("finish", reason="round_budget")
+        drop = ended.next(START)["triage"]["fixture"]
+        self.assertEqual(("DROP", ["competitor"]), (drop["outcome"], drop["evidence_ids"]))
+        self.assertIn("드랍", report(ended))
+
+    def test_explicit_park_keeps_reopen_condition_and_removes_automatic_followup(self):
+        f = FocusFixture().begin().source_setup()
+        f.gap()
+        f.close()
+        run = f.event("research_priority", outcome="PARK", reason="No reachable participants",
+                      reopen_if="Two eligible contacts are available")
+        step = run.next(START)
+        self.assertEqual("PARK", step["triage"]["fixture"]["outcome"])
+        self.assertEqual(["recent-problem"], step["resume_options"])
+        self.assertEqual([], step["followup_actions"])
+        self.assertIn("Two eligible contacts are available", report(run))
+        resumed = f.resume()
+        self.assertNotIn("research_priority", resumed.candidates["fixture"])
+
     def test_access_failure_in_peripheral_channel_does_not_block_recommendation(self):
         f = FocusFixture().begin().source_setup()
         f.mine()
@@ -141,7 +194,11 @@ class FocusTests(unittest.TestCase):
         self.assertIn("최종 후보 0개", report(run))
         self.assertIn("Does it happen more than once?", report(run))
         self.assertIn("WAITING_FOR_EVIDENCE", report(run))
-        f.approve("experiment_execution", "initial")
+        step, = run.next(START)["followup_actions"]
+        self.assertEqual(("request_approval", "initial"), (step["task"], step["test_id"]))
+        self.assertEqual(["experiment_execution", "customer_contact"], step["missing_approvals"])
+        approved = f.approve("experiment_execution", "initial")
+        self.assertEqual(["customer_contact"], approved.next(START)["followup_actions"][0]["missing_approvals"])
         with self.assertRaisesRegex(Invalid, "customer contact"):
             f.event("start_test", test_id="initial",
                     criteria_digest=run.candidates["fixture"]["tests"]["initial"]["digest"])
@@ -194,19 +251,47 @@ class FocusTests(unittest.TestCase):
         criteria = locked.candidates["fixture"]["tests"]["initial"]["digest"]
         f.gap(test_id="initial")
         f.close()
+        f.event("research_priority", outcome="CHECK_ONCE", reason="Check observed behavior",
+                question="Does it happen more than once?", target="Eligible participants",
+                gap_id="recent-problem", reopen_if="New participants are reachable")
         f.approve("experiment_execution", "initial")
-        f.approve("customer_contact", "initial")
-        f.event("start_test", test_id="initial", criteria_digest=criteria)
+        approved = f.approve("customer_contact", "initial")
+        self.assertEqual("start_test", approved.next(START)["followup_actions"][0]["task"])
+        started = f.event("start_test", test_id="initial", criteria_digest=criteria)
+        self.assertEqual("await_result", started.next(START)["followup_actions"][0]["task"])
+        self.assertEqual("AWAIT_RESULT", started.next(START)["triage"]["fixture"]["outcome"])
         for key in ("interview-1", "interview-2"):
             f.event("evidence", rows=[sample(key, kind="customer_interview", level=3, experiment_id="initial")])
         result = f.event("result", test_id="initial", criteria_digest=criteria, sample_n=2,
                          metric_value=1, valid=True, raw_locator="Fixture notes", rationale="Fixture observed",
                          evidence_ids=["interview-1", "interview-2"])
         self.assertEqual("PASS", result.candidates["fixture"]["tests"]["initial"]["result"]["outcome"])
+        step, = result.next(START)["followup_actions"]
+        self.assertEqual(("review_result", "PASS"), (step["task"], step["outcome"]))
+        self.assertEqual("REFINE", result.next(START)["triage"]["fixture"]["outcome"])
+        self.assertEqual("HOLD", result.candidates["fixture"]["gates"]["G2"])
         f.resume()
         run = f.mine(problem_ids=["interview-1", "interview-2"], workaround_ids=["interview-1"])
         self.assertEqual("PASS", run.candidates["fixture"]["gates"]["G2"])
         self.assertEqual([], run.shortlist())
+
+    def test_started_test_without_priority_reports_waiting(self):
+        f = FocusFixture().begin().source_setup()
+        locked = f.event("lock_test", test_id="pilot", scope="evidence_only",
+                         card=card(metric_kind="problem_behavior", feature_ids=[], contact_required=True))
+        f.gap(test_id="pilot")
+        f.close()
+        f.approve("experiment_execution", "pilot")
+        f.approve("customer_contact", "pilot")
+        digest = locked.candidates["fixture"]["tests"]["pilot"]["digest"]
+        started = f.event("start_test", test_id="pilot", criteria_digest=digest)
+        self.assertEqual("AWAIT_RESULT", started.next(START)["triage"]["fixture"]["outcome"])
+        self.assertIn("결과 대기", report(started))
+        held = f.event("result", test_id="pilot", criteria_digest=digest, sample_n=0, metric_value=0,
+                       valid=False, raw_locator="Fixture notes", rationale="No eligible observations",
+                       evidence_ids=[])
+        self.assertEqual("PARK", held.next(START)["triage"]["fixture"]["outcome"])
+        self.assertEqual("review_result", held.next(START)["followup_actions"][0]["task"])
 
     def test_resumed_competition_fills_only_the_missing_channel(self):
         f = FocusFixture().begin().source_setup()
