@@ -17,7 +17,8 @@
 python3 scripts/pdh.py tree research/raw/market-tree.json
 ```
 
-- `start_branch`가 표시되면 지정된 실행 ID를 `init --mode focus --market '<시장명>'`으로 연다. `continue_branch`이면 기존 ID의 `next`를 확인한다.
+- `start_branch`가 표시되면 지정된 실행 ID를 `init --mode focus --market '<시장명>'`으로 연다. `continue_branch`이면 트리가 반환한 `action`을 따른다. 세부 단계는 기존 실행 ID의 `next`에서 확인한다.
+- 보류한 가지에 추천된 실험 단계가 있으면 `review_followup`에서 해당 카드와 행동을 확인한다. `await_result`는 실제 결과가 들어올 때까지 기다리는 상태다. 같은 트리를 다시 조회해도 새 가지를 시작하거나 승인을 다시 요청할 필요가 없다.
 - 기존 직접 경쟁자가 과업을 제공하면 그 범위의 판단과 근거를 기록한다. 보류한 가설은 `focus_gap`에 후속 질문을 남긴 뒤 다음 과업으로 넘어갈 수 있다.
 - 실제 쇼트리스트가 나온 실행을 닫으면 `review_shortlist`로 사용자 검토를 우선한다. 모든 가지를 닫고 보류가 남아 있으면 `review_blockers`가 표시된다. 저장된 가지 수만큼 우선 한 묶음을 실행한다.
 - `tree`는 누적 웹 입력과 결과를 읽어서 다음 작업을 안내한다. 웹 검색, 고객 연락, 승인 기록과 제품 기획은 기존 실행 절차를 따른다.
@@ -35,3 +36,7 @@ python3 scripts/pdh.py tree research/raw/market-tree.json
 시장 판단과 하네스 판단을 각각 기록한다. 고객 근거가 부족하면 다음 질문을 좁히거나 명시적 승인 후 문제 검증을 설계한다. 도구가 보류를 잃어버리거나 잘못된 다음 단계를 표시하면 일지로 재현하고, 해당 사례의 검사와 전체 회귀 검사를 통과시킨 뒤 남은 가지에 적용한다.
 
 세부 조사와 재개 방법은 [집중 탐색](focus.md)에 있다.
+
+결과를 확인할 때마다 해당 가지의 manifest에 카드 ID와 추천 행동에 표시된 `result_digest`를 함께 기록한다. A 다음에 B를 검토하면 `"reviewed_results": {"A": "<A의 result_digest>", "B": "<B의 result_digest>"}`처럼 이전 항목도 유지한다. 진행 중이거나 보류한 가지에서 같은 결과만 검토 완료로 취급한다. 기존 ID 목록 형식은 읽을 수 있으며, `stale_card_ids`에 표시된 카드는 현재 결과를 확인하고 새 형식으로 옮긴다.
+
+쇼트리스트가 없을 때 트리는 미검토 결과, 진행 중인 가지, 시작 가능한 실험, 승인이 필요한 실험, 결과 대기, 새 가지 순서로 안내한다. 대기를 잠시 미루기로 했다면 해당 가지에 `"deferred_waits": ["카드ID"]`를 기록한다. 실험 상태는 가지 상세에 남고, 결과가 들어오면 검토 대상으로 올라온다. 일지 복원 등으로 표시와 실제 상태가 달라지면 `stale_card_ids`에서 해당 항목을 확인해 manifest를 정리한다.

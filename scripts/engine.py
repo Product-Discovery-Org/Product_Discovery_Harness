@@ -120,8 +120,28 @@ class Run:
         self.inventory_closed = False
         self.failure_log = []
         self.decision_log = []
+        self.first_research_decision = None
+        self.last_event = None
         for event in data["events"]:
             self.apply(event)
+            self.last_event = event
+            if self.first_research_decision is None and event["type"] in {
+                "disposition", "research_priority", "validation_lead", "lock_test",
+            }:
+                self.first_research_decision = {
+                    "event": event["type"], "web_inputs": self.web_calls,
+                    "elapsed_seconds": (self.now - self.start).total_seconds(),
+                }
+
+    def research_progress(self):
+        tests = [test for c in self.candidates.values() for test in c["tests"].values()]
+        return {
+            "first_decision": self.first_research_decision,
+            "tests_locked": len(tests),
+            "tests_started": sum("started_at" in test for test in tests),
+            "tests_with_result": sum("result" in test for test in tests),
+            "candidates_stopped": sum(c["status"] == "STOP" for c in self.candidates.values()),
+        }
 
     def shortlist(self):
         return [c for c in self.candidates.values() if c["status"] in {"SHORTLIST_READY", "BUILD_READY"}]
@@ -871,6 +891,16 @@ class Run:
     def available_focus_gap(self, gap_id):
         return self.has_focus_session_slot() and all(session["gap_id"] != gap_id for session in self.focus_sessions)
 
+    def test_action(self, candidate, test_id):
+        test = candidate["tests"][test_id]
+        if "result" in test:
+            return {"task": "review_result", "outcome": test["result"]["outcome"],
+                    "result_digest": digest(test["result"])}
+        if "started_at" in test:
+            return {"task": "await_result"}
+        missing = self.missing_test_approvals(candidate, test_id)
+        return {"task": "request_approval" if missing else "start_test", "missing_approvals": missing}
+
     def focus_followup_actions(self, candidate, gaps, resume_options):
         resumable = set(resume_options)
         followups = []
@@ -883,23 +913,53 @@ class Run:
                 item["stop_if"] = gap["stop_if"]
             item["can_resume"] = can_resume
             if test_id:
-                test = candidate["tests"][test_id]
-                item["test_id"] = test_id
-                if "result" in test:
-                    item.update(task="review_result", outcome=test["result"]["outcome"])
-                elif "started_at" in test:
-                    item["task"] = "await_result"
-                else:
-                    missing = self.missing_test_approvals(candidate, test_id)
-                    item.update(task="request_approval" if missing else "start_test", missing_approvals=missing)
+                item.update(test_id=test_id, **self.test_action(candidate, test_id))
             elif can_resume:
                 item["task"] = "resume_focus"
             else:
                 continue
             followups.append(item)
+        linked = {gap.get("test_id") for gap in gaps}
+        for key, test in candidate["tests"].items():
+            if key not in linked and test["scope"] == "evidence_only" and "result" in test:
+                followups.append({"test_id": key, "can_resume": False, **self.test_action(candidate, key)})
         return followups
 
-    def next(self, now):
+    def early_research_action(self, candidate, reviewed_results, deferred_waits):
+        if candidate.get("research_priority", {}).get("outcome") == "PARK":
+            return {"task": "close_parked_candidate", "candidate": candidate["id"]}
+        cards = [dict(candidate=candidate["id"], test_id=key, **self.test_action(candidate, key))
+                 for key, test in reversed(candidate["tests"].items()) if test["scope"] == "evidence_only"]
+        selected = self.next_card(cards, reviewed_results, deferred_waits)
+        if selected:
+            return selected
+        event = self.last_event or {}
+        if event.get("candidate") != candidate["id"]:
+            return None
+        if event["type"] == "validation_lead":
+            lead = self.current_validation_lead(candidate)
+            return {"task": "check_validation_lead", "candidate": candidate["id"], **lead}
+        if event["type"] == "evidence":
+            ids = [row["id"] for row in event["rows"]
+                   if usable(candidate["ledger"][row["id"]]) and row["hypothesis_ids"]]
+            if ids:
+                return {"task": "review_observations", "candidate": candidate["id"], "evidence_ids": ids}
+        return None
+
+    @staticmethod
+    def next_card(actions, reviewed_results, deferred_waits):
+        for task in ("review_result", "start_test", "request_approval", "await_result"):
+            for row in actions:
+                if row["task"] != task:
+                    continue
+                if task == "review_result" and row["test_id"] in reviewed_results:
+                    continue
+                if task == "await_result" and row["test_id"] in deferred_waits:
+                    continue
+                return row
+        return None
+
+    def next(self, now, *, reviewed_results=(), deferred_waits=()):
         if self.finished:
             result = {"task": "review", "shortlist": [c["id"] for c in self.shortlist()], "finished": self.finished,
                       "triage": {c["id"]: self.research_triage(c) for c in self.candidates.values()},
@@ -917,8 +977,23 @@ class Run:
                     if candidate.get("research_priority"):
                         triage = result["triage"][candidate["id"]]
                         result["followup_actions"] = [
-                            row for row in result["followup_actions"] if row["id"] == triage.get("gap_id") or
-                            row["task"] in {"await_result", "review_result"}]
+                            row for row in result["followup_actions"] if row["task"] in {"await_result", "review_result"}
+                            or row["id"] == triage.get("gap_id")]
+                if candidate:
+                    triage = result["triage"][candidate["id"]] or {}
+                    actions = result["followup_actions"]
+                    preferred = [row for row in actions if "id" in row and row["id"] == triage.get("gap_id")]
+                    selected = self.next_card(preferred + actions, reviewed_results, deferred_waits)
+                    if selected is None:
+                        research = [row for row in actions if row["task"] == "resume_focus"]
+                        selected = next((row for row in research if row["id"] == triage.get("gap_id")), None)
+                        if selected is None and len(research) == 1:
+                            selected = research[0]
+                    if selected:
+                        result["recommended_action"] = {"candidate": candidate["id"], **selected}
+            elif result["validation_leads"] and not result["shortlist"]:
+                lead = result["validation_leads"][0]
+                result["recommended_action"] = {"task": "prepare_focus", **lead}
             return result
         if len(self.shortlist()) == self.budget["max_shortlist"]:
             return {"task": "finish", "reason": "shortlist_cap"}
@@ -932,7 +1007,7 @@ class Run:
         if active:
             c = active[0]
             if self.focus:
-                return self.focus_next(c, stop)
+                return self.focus_next(c, stop, reviewed_results, deferred_waits)
             task = c["stage"].lower()
             if task == "mine" and c["gates"]["G1"] == "HOLD":
                 competition = c.get("competition", {})
@@ -947,6 +1022,8 @@ class Run:
                       "web_calls_remaining": self.budget["max_web_calls"] - self.session_web_calls}
             if triage := self.research_triage(c):
                 result["triage"] = {c["id"]: triage}
+            if task in {"competition", "competition_gap", "mine"} and (action := self.early_research_action(c, reviewed_results, deferred_waits)):
+                result["recommended_action"] = action
             if task == "competition":
                 result["initial_queries"] = competition_queries(c["name"]) or competition_queries(c["key"])
             elif task == "competition_gap":
@@ -974,7 +1051,7 @@ class Run:
                                        self.budget["max_candidates"] - len(self.candidates)),
                 **held_options}
 
-    def focus_next(self, c, stop):
+    def focus_next(self, c, stop, reviewed_results, deferred_waits):
         result = {"candidate": c["id"], "market": self.focus["market"],
                   "session": len(self.focus_sessions) + 1, "gates": {key: c["gates"][key] for key in ("G1", "G2")},
                   "web_by_phase_remaining": {key: limit - self.web_by_phase[key]
@@ -992,6 +1069,9 @@ class Run:
                 "unverified_domestic": [item["name"] for item in c.get("competition", {}).get("domestic", [])
                                         if item["coverage"] == "unknown"],
             }
+        action = self.early_research_action(c, reviewed_results, deferred_waits)
+        if action and action["task"] == "review_result":
+            result["recommended_action"] = action
         if c["gates"]["G1"] == "PASS" and c["gates"]["G2"] == "PASS":
             if c["stage"] == "AUDIT":
                 result["task"] = "audit"
@@ -1008,6 +1088,8 @@ class Run:
             result.update(task="finish", reason=stop, can_apply_saved_findings=True)
         else:
             result["task"] = "focus_research"
+            if action:
+                result["recommended_action"] = action
         return result
 
 
