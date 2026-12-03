@@ -104,6 +104,10 @@ python3 scripts/dev.py view alert-settings
 
 `checkpoint`에 확인한 결과와 다음 행동을 남기면 새 세션에서 이어갈 수 있습니다. PDH에서 이어가는 작업은 `start --from-discovery RUN CANDIDATE`로 개발 승인된 Brief에 연결합니다. [개발 실행 절차와 재개 예시](workflows/development.md)
 
+## 행사 소개 콘텐츠 제작
+
+공개 행사 공고와 실제 인스타그램 사례를 대조해 장수를 정하고, 이미지·캡션을 검수하는 절차입니다. [행사 캐러셀 제작 절차](workflows/event-carousel.md) · [모닝가든레이브 적용 사례](examples/event-carousel/morning-garden-rave.md)
+
 ## 저장소에서 찾을 수 있는 것
 
 | 경로 | 내용 |

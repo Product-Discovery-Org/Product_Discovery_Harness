@@ -2,6 +2,8 @@
 
 개발 하네스 작업을 시작하거나 이어갈 때는 [개발 실행 절차](workflows/development.md)를 읽고 `scripts/dev.py`를 사용한다. 작업 기록은 이 저장소에서 조회하고, 코드 작업은 대상 저장소의 작업 트리에서 해당 경로의 `AGENTS.md`와 검증 절차를 따른다.
 
+공개 행사 소개 캐러셀을 만드는 요청은 [행사 캐러셀 제작 절차](workflows/event-carousel.md)를 따른다.
+
 PDH 요청이면 저장소 루트에서 [공통 실행 규칙](workflows/protocol.md)과 [이벤트 계약](workflows/events.md)을 읽는다. Work에서 스킬을 자동 발견하지 못하면 아래 경로를 직접 연다. 이 저장소의 공통 규칙이 보존된 v1.0 절차보다 우선한다.
 
 | 순서 | 저장소 로드 경로 | 수동 별칭 |
