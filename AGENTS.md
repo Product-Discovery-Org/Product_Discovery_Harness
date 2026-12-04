@@ -16,6 +16,7 @@ PDH 요청이면 저장소 루트에서 [공통 실행 규칙](workflows/protoco
 | 검증 설계와 기준 잠금 | `.agents/skills/validation-designer/SKILL.md` | `/validate` |
 | 실제 결과로 개발 준비 판단 | `.agents/skills/decision-gate/SKILL.md` | `/decide` |
 
+- 기획 초안이나 초기 서비스에 대한 페르소나 검토 요청은 [persona-reviewer](.agents/skills/persona-reviewer/SKILL.md)를 사용한다. 합성 응답은 E0로 관리한다.
 - 이 저장소의 구현·검증 요청은 신규 시장 조사를 개시하는 지시로 취급하지 않는다.
 - 큰 시장을 세부 과업으로 나눠 여러 번 탐색한다면 [한 시장의 세부 과업 탐색](workflows/market-tree.md)을 읽고 `pdh.py tree`로 다음 가지를 확인한다.
 - 사용자가 한 시장을 지정해 깊게 조사하길 원하면 [집중 탐색](workflows/focus.md)을 읽고 `--mode focus`를 사용한다. 고객 문제와 경쟁 조사를 병행하며, 중요한 공백을 후속 질문으로 기록한다.
