@@ -135,3 +135,9 @@ class DevelopmentTests(unittest.TestCase):
         self.assertEqual({"run": "test", "candidate": "fixture", "brief_locator": brief["body"]["locator"],
                           "brief_digest": brief["digest"]}, self.cli("view", "handoff")["discovery"])
         self.assertEqual(original, journal.read_bytes())
+
+        initial_risk = fixture.run().candidates["fixture"]["assumptions"]["problem"]
+        fixture.event("assumption", item={**initial_risk, "id": "new-risk"})
+        journal.write_text(json.dumps(fixture.journal), encoding="utf-8")
+        self.start("new-handoff", repo, *source, error="must be BUILD_READY")
+        self.assertEqual(["handoff"], [task["id"] for task in self.cli("list")])

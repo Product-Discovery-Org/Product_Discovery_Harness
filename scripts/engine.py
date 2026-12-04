@@ -110,7 +110,8 @@ class Run:
                     "Focus mode permits one candidate and one shortlist entry")
         self.web_by_phase = dict.fromkeys(FOCUS_PHASES, 0)
         self.session_web_calls = 0
-        self.start = stamp(data["created_at"])
+        created_at = stamp(data["created_at"])
+        self.start = created_at
         self.now = self.start
         self.candidates = {}
         self.rounds = 0
@@ -130,7 +131,7 @@ class Run:
             }:
                 self.first_research_decision = {
                     "event": event["type"], "web_inputs": self.web_calls,
-                    "elapsed_seconds": (self.now - self.start).total_seconds(),
+                    "elapsed_seconds": (self.now - created_at).total_seconds(),
                 }
 
     def research_progress(self):
@@ -240,6 +241,9 @@ class Run:
         require(type(item["critical"]) is bool, "Assumption critical flag must be boolean")
         usable_rows(c["ledger"], item["evidence_ids"], allow_empty=True)
         c["assumptions"][item["id"]] = item
+        if item["critical"] and c["status"] == "BUILD_READY":
+            c.update(status="SHORTLIST_READY", stage="VALIDATE", reason=f"Untested critical assumption: {item['id']}")
+            c["gates"].update(G5="HOLD", G6="HOLD")
 
     def evidence(self, c, e):
         require(isinstance(e["rows"], list) and e["rows"], "Supply evidence rows")
@@ -263,7 +267,11 @@ class Run:
     def invalidate(self, c, e):
         key = e["id"]
         require(key in c["ledger"] and known(e["reason"]), "Invalidation requires an evidence ID and reason")
-        c["ledger"][key]["invalidated"] = True
+        c["ledger"][key] = {**c["ledger"][key], "invalidated": True}
+        for test in c["tests"].values():
+            result = test.get("result")
+            if result and key in result["evidence_ids"]:
+                test["result"] = {**result, "outcome": "HOLD"}
         if (c["stage"] in {"MINE", "EVALUATE", "AUDIT", "PLAN", "VALIDATE", "DECIDE", "COMPLETE"} or
                 (self.focus and c["gates"]["G2"] == "PASS")):
             c["status"] = "HOLD"
@@ -629,9 +637,9 @@ class Run:
         if early:
             require(c["status"] in {"HOLD", "ACTIVE"}, "Evidence-only test is for a preliminary opportunity")
         else:
-            self.stage(c, "VALIDATE")
-            require(e["scope"] == "product" and c["gates"]["G4"] == "PASS",
-                    "Locked product test requires G4")
+            require(c["status"] == "SHORTLIST_READY" and c["stage"] in {"VALIDATE", "DECIDE"} and
+                    e["scope"] == "product" and c["gates"]["G4"] == "PASS",
+                    "Locked product test requires an approved brief at G4")
         tid = e["test_id"]
         require(identifier(tid) and tid not in c["tests"], "Test criteria are locked and ID cannot be reused")
         require(sum(t["scope"] == e["scope"] for t in c["tests"].values()) < 3, "Use at most three tests per scope")
@@ -660,6 +668,10 @@ class Run:
             c["gates"]["G5"] = "PASS"
         self.record(c, {**e, "criteria_digest": digest(card)})
 
+    @staticmethod
+    def research_paused(c):
+        return c["status"] in {"PARKED", "STOP"} or c.get("research_priority", {}).get("outcome") == "PARK"
+
     def missing_test_approvals(self, c, test_id):
         card = c["tests"][test_id]["card"]
         required = ["experiment_execution"]
@@ -676,6 +688,8 @@ class Run:
                 e["criteria_digest"] == test["digest"], "Test must start after the recorded criteria lock")
         require(test["scope"] == "evidence_only" or (c["gates"]["G4"] == "PASS" and c["gates"]["G5"] == "PASS"),
                 "Product test gates are no longer valid")
+        if test["scope"] == "evidence_only":
+            require(not self.research_paused(c), "Reopen paused research before starting an evidence-only test")
         missing = self.missing_test_approvals(c, test_id)
         if missing:
             raise Invalid(TEST_APPROVAL_ERRORS[missing[0]])
@@ -692,14 +706,17 @@ class Run:
                 known(e["raw_locator"]) and known(e["rationale"]), "Result needs measurement and raw data")
         rows = usable_rows(c["ledger"], e["evidence_ids"], allow_empty=not e["valid"])
         card = test["card"]
-        actual_kinds = {"problem_behavior": {"customer_interview", "product_behavior", "payment", "repeat_use"},
+        actual_kinds = {"problem_behavior": {"customer_interview", "observed_workaround", "product_behavior",
+                                             "payment", "repeat_use"},
                         "product_behavior": {"product_behavior", "payment", "repeat_use"},
                         "payment": {"payment"}, "repeat_use": {"repeat_use"}}
-        relevant = [r for r in rows if r["experiment_id"] == e["test_id"] and
+        start_day = stamp(test["started_at"]).date().isoformat()
+        result_day = self.now.date().isoformat()
+        relevant = [r for r in rows if r["level"] >= 3 and r["experiment_id"] == e["test_id"] and
                     r["kind"] in actual_kinds[card["metric_kind"]] and
                     r["observed_at"] and known(r["segment"]) and
                     normalized(r["segment"]) == normalized(card["segment"]) and
-                    r["observed_at"] >= stamp(test["started_at"]).date().isoformat()]
+                    start_day <= r["observed_at"] <= r["accessed_at"] <= result_day]
         actual = all(any(key in row["hypothesis_ids"] for row in relevant)
                      for key in card["hypothesis_ids"])
         outcome = "HOLD"
@@ -722,19 +739,20 @@ class Run:
         tests = [test for test in c["tests"].values() if test["scope"] == "product"]
         require(tests and all(test.get("result", {}).get("outcome") == "PASS" for test in tests),
                 "BUILD requires completed successful real customer tests")
-        tested_hypotheses = set()
-        tested_features = set()
         for test in tests:
             usable_rows(c["ledger"], test["result"]["evidence_ids"])
-            tested_hypotheses.update(test["card"]["hypothesis_ids"])
-            if test["card"]["metric_kind"] != "problem_behavior":
-                tested_features.update(test["card"]["feature_ids"])
-        critical = {key for key, item in c["assumptions"].items() if item["critical"]}
-        require(critical <= tested_hypotheses and set(c["brief"]["body"]["features"]) <= tested_features,
-                "Validate every critical assumption and all in-scope features")
-        c.update({"stage": "COMPLETE", "status": "BUILD_READY"})
+        require(self.covers_build_scope(c, tests), "Validate every critical assumption and all in-scope features")
+        c.update({"stage": "COMPLETE", "status": "BUILD_READY", "reason": None})
         c["gates"]["G6"] = "PASS"
         self.record(c, {**e, "outcome": "BUILD_READY"})
+
+    @staticmethod
+    def covers_build_scope(c, tests):
+        hypotheses = {key for test in tests for key in test["card"]["hypothesis_ids"]}
+        features = {key for test in tests if test["card"]["metric_kind"] != "problem_behavior"
+                    for key in test["card"]["feature_ids"]}
+        critical = {key for key, item in c["assumptions"].items() if item["critical"]}
+        return critical <= hypotheses and set(c["brief"]["body"]["features"]) <= features
 
     def validation_decision(self, c, e):
         self.stage(c, "DECIDE")
@@ -745,7 +763,8 @@ class Run:
             require(any(t.get("result", {}).get("outcome") == "FAIL" for t in tests),
                     "PIVOT or STOP requires a valid falsification")
         else:
-            require(any(t.get("result", {}).get("outcome") != "PASS" for t in tests),
+            require(any(t.get("result", {}).get("outcome") != "PASS" for t in tests) or
+                    not self.covers_build_scope(c, tests),
                     "HOLD requires insufficient or incomplete validation")
         c["gates"]["G6"] = "FAIL" if e["recommendation"] in {"PIVOT", "STOP"} else "HOLD"
         c["reason"] = e["rationale"]

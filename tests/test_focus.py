@@ -95,6 +95,36 @@ class FocusTests(unittest.TestCase):
         f.event("start_test", test_id="pilot", criteria_digest=digest)
         self.assertEqual("await_result", f.gap().next(START)["recommended_action"]["task"])
 
+    def test_research_pause_blocks_an_approved_but_unstarted_test(self):
+        for status in ("PARK", "PARKED", "STOP"):
+            with self.subTest(status=status):
+                f = FocusFixture().begin().source_setup()
+                locked = f.event("lock_test", test_id="pilot", scope="evidence_only", card=card(feature_ids=[]))
+                criteria = locked.candidates["fixture"]["tests"]["pilot"]["digest"]
+                f.approve("experiment_execution", "pilot")
+                if status == "PARK":
+                    f.event("research_priority", outcome=status, reason="Pause", reopen_if="New evidence")
+                else:
+                    f.event("disposition", outcome=status, reason="Pause", code="fatal_constraint",
+                            evidence_ids=["competitor"])
+                with self.assertRaisesRegex(Invalid, "paused research"):
+                    f.event("start_test", test_id="pilot", criteria_digest=criteria)
+                if status == "PARK":
+                    f.gap(test_id="pilot")
+                    f.close()
+                    f.resume()
+                    f.event("start_test", test_id="pilot", criteria_digest=criteria)
+
+    def test_first_decision_measures_from_creation_across_resume(self):
+        f = FocusFixture().begin().source_setup()
+        f.gap()
+        f.close()
+        f.resume()
+        run = f.event("disposition", outcome="HOLD", code="insufficient_evidence", reason="Missing participant",
+                      evidence_ids=[])
+        first = run.research_progress()["first_decision"]
+        self.assertEqual((run.now - START).total_seconds(), first["elapsed_seconds"])
+
     def test_report_keeps_distinct_evidence_for_a_shared_lead_and_gap_question(self):
         f = FocusFixture().begin().source_setup()
         f.event("validation_lead", hypothesis_id="problem", signal="problem", evidence_ids=["p1"],

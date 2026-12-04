@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Repository CLI for the Product Discovery Harness."""
 import argparse
-from copy import deepcopy
 from datetime import datetime, timezone
 from fcntl import flock, LOCK_EX
 import json
@@ -255,7 +254,7 @@ def interview_handoff(run, candidate_id, test_id):
     card = test["card"]
     require(card["contact_required"], "Interview handoff requires a card with contact_required=true")
     priority = candidate.get("research_priority", {})
-    if "started_at" not in test and (priority.get("outcome") == "PARK" or candidate["status"] in {"PARKED", "STOP"}):
+    if "started_at" not in test and run.research_paused(candidate):
         reason = candidate["reason"] if candidate["status"] in {"PARKED", "STOP"} else priority["reason"]
         lines = [f"# {candidate['name']} 고객 인터뷰 보류", "", f"- 검증 카드 `{test_id}`",
                  f"- 중단 또는 보류 사유 · {reason}"]
@@ -367,7 +366,7 @@ def main():
                               max_web_calls=sum(FOCUS_CONFIG["web_by_phase"].values()))
             else:
                 require(args.market is None, "--market is for focus mode")
-            Run(deepcopy(data))
+            Run(data)
             write(path, as_json(data))
             print(path)
             return
@@ -386,22 +385,21 @@ def main():
             require("at" not in event, "The engine supplies the event timestamp")
             event["at"] = now().isoformat()
             data["events"].append(event)
-            run = Run(deepcopy(data))
+            run = Run(data)
             if data["schema"] != RESEARCH_EVENT_SCHEMA and any(
                     item["type"] in RESEARCH_EVENTS for item in data["events"]):
                 data["schema"] = RESEARCH_EVENT_SCHEMA
             write(path, as_json(data))
             print(as_json(run.next(now())), end="")
             return
-        # Legacy export still needs the events as recorded, before replay mutates their rows.
-        run = Run(deepcopy(data) if args.command == "export-legacy" else data)
+        run = Run(data)
         if args.command == "export-legacy":
             require(not args.output_dir.resolve().is_relative_to(state_dir.resolve()),
                     "Export legacy journals outside the current state directory")
             events = [event for event in data["events"] if event["type"] not in RESEARCH_EVENTS]
             legacy_data = {**data, "schema": LEGACY_SCHEMAS[run.mode], "events": events}
             try:
-                Run(deepcopy(legacy_data))
+                Run(legacy_data)
             except ValueError as error:
                 raise ValueError(f"Legacy replay would fail; continue with the current journal: {error}") from error
             output = args.output_dir / path.name
@@ -430,9 +428,10 @@ def main():
             content = (report(run, args.publish_evidence) if args.command == "report" else
                        interview_handoff(run, args.candidate, args.test))
             if args.output:
-                if args.command == "handoff":
-                    require(not args.output.resolve().is_relative_to(state_dir.resolve()),
-                            "Save the handoff outside the state directory")
+                output = args.output.resolve()
+                if output.is_relative_to(state_dir.resolve()):
+                    require(args.command == "report" and output.suffix not in {".json", ".lock"},
+                            "Choose an output path outside the state journals and locks")
                 write(args.output, content)
                 print(args.output)
             else:

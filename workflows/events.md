@@ -39,6 +39,13 @@ python3 scripts/pdh.py export-legacy RUN --output-dir /path/to/legacy-state
 | `validation_decision` | recommendation(HOLD/PIVOT/STOP), rationale. PIVOT/STOP 추천에는 유효한 반증이 필요하다. |
 | `build_ready` | rationale, unresolved_critical_contradictions(빈 배열). 모든 제품 테스트·중요 가설·범위의 검증을 확인한다. |
 
+### 실험 결과와 재검증
+
+- 근거 확인용 카드는 후보가 `PARKED`·`STOP`이거나 조사 우선순위가 `PARK`이면 시작할 수 없다. 기존 승인은 보존한다. 보류 전에 시작한 카드에는 관찰 결과를 기록할 수 있다.
+- 결과에 사용하는 직접 근거는 같은 실험·고객군·가설에 연결해야 한다. 실험 시작일 ≤ 관찰일 ≤ 원자료 확인일 ≤ 결과 기록일 범위에서 판정한다. `problem_behavior`에는 직접 관찰한 E3 우회 행동도 쓸 수 있다. 제품 행동, 결제, 반복 사용 지표는 각각 기존 근거 유형을 요구한다.
+- 결과에 인용한 근거를 무효화하면 현재 카드 판정은 `HOLD`로 돌아간다. 결정 이력에는 결과 기록 당시의 판정이 남는다.
+- 제품 실험이 모두 통과해도 중요 가설 또는 기획 기능이 빠져 있으면 `validation_decision`으로 `HOLD`를 기록할 수 있다. 남은 카드 한도에서 추가 실험을 잠그고 자체 승인과 결과를 기록한다. `BUILD_READY` 뒤 중요 가설이 추가되면 G5·G6가 보류되고, 새 가설까지 검증한 뒤 `build_ready`를 다시 적용한다.
+
 체크 객체는 `status`, `rationale`, `evidence_ids`를 가진다. G3와 Shortlist 키는 `config/policy.json`을 따른다. audit review 키는 original_access, version_recency, independence_duplicates, current_resolution, competitor_job_coverage, demand_scope, score_traceability, counter_evidence_unknowns, access_solo다. PASS에는 실제 원문 Evidence ID가 필요하다.
 
 집중 모드의 `reserve_web`은 `phase`(landscape/competition/customer/followup)를 받는다. `competition`에는 `critical_channels`(web, manual 및 과업별 필수 채널)와 `critical_unknowns`(미확인 중요 정보 배열)를 추가한다. 후속 입력의 채널을 기존 기록 위에 반영하고 경쟁군 목록은 전체 스냅샷으로 갱신한다. 보류 세션은 `resume-focus RUN --gap ID --reason REASON`으로 이어간다. [집중 탐색 예시](focus.md)

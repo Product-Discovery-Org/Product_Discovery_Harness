@@ -7,9 +7,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from engine import POLICY, ROOT
+from engine import POLICY, ROOT, Run
 from evidence import Invalid
-from fixture_data import START, Fixture, alternative, candidate, mark, sample
+from fixture_data import START, Fixture, alternative, candidate, card, mark, sample
 from pdh import report
 from test_focus import FocusFixture
 
@@ -361,6 +361,71 @@ class ValidationTests(unittest.TestCase):
         c = f.result().candidates["fixture"]
         self.assertEqual("HOLD", c["tests"]["t1"]["result"]["outcome"])
 
+    def test_result_only_uses_observations_available_within_the_experiment(self):
+        for observed, accessed in (("2026-11-30", "2026-12-01"), ("2026-12-02", "2026-12-02"),
+                                   ("2026-12-01", "2026-12-02"), ("2026-12-01", "2026-11-30")):
+            with self.subTest(observed=observed, accessed=accessed):
+                f = self.started()
+                f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4,
+                        experiment_id="t1", observed_at=observed, accessed_at=accessed)])
+                self.assertEqual("HOLD", f.result().candidates["fixture"]["tests"]["t1"]["result"]["outcome"])
+
+    def test_direct_workaround_can_validate_problem_behavior_only(self):
+        for metric, level, outcome in (("problem_behavior", 3, "PASS"), ("problem_behavior", 2, "HOLD"),
+                                       ("product_behavior", 3, "HOLD")):
+            with self.subTest(metric=metric, level=level):
+                f = self.planned()
+                f.lock(metric_kind=metric)
+                f.approve("experiment_execution", "t1")
+                f.start()
+                f.event("evidence", rows=[sample("direct", kind="observed_workaround", level=level,
+                                                 experiment_id="t1")])
+                self.assertEqual(outcome, f.result().candidates["fixture"]["tests"]["t1"]["result"]["outcome"])
+
+    def test_new_critical_risk_needs_its_own_validation(self):
+        for already_ready in (False, True):
+            with self.subTest(already_ready=already_ready):
+                f = self.started()
+                f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4, experiment_id="t1")])
+                c = f.result().candidates["fixture"]
+                decision = dict(rationale="All required results reviewed", unresolved_critical_contradictions=[])
+                risk = dict(c["assumptions"]["problem"], id="new-risk")
+                if already_ready:
+                    f.event("build_ready", **decision)
+                    unchanged = f.event("assumption", item=dict(risk, id="minor", critical=False))
+                    self.assertEqual("BUILD_READY", unchanged.candidates["fixture"]["status"])
+                pending = f.event("assumption", item=risk).candidates["fixture"]
+                self.assertEqual(("SHORTLIST_READY", "HOLD"), (pending["status"], pending["gates"]["G6"]))
+                with self.assertRaisesRegex(Invalid, "BUILD_READY"):
+                    f.approve("development", c["brief"]["digest"])
+                if not already_ready:
+                    f.event("validation_decision", recommendation="HOLD", rationale="New risk is untested")
+                    with self.assertRaisesRegex(Invalid, "critical assumption"):
+                        f.event("build_ready", **decision)
+                locked = f.event("lock_test", test_id="t2", scope="product", card=card(hypothesis_ids=["new-risk"]))
+                criteria = locked.candidates["fixture"]["tests"]["t2"]["digest"]
+                f.approve("experiment_execution", "t2")
+                f.event("start_test", test_id="t2", criteria_digest=criteria)
+                f.event("evidence", rows=[sample("second", kind="product_behavior", level=4,
+                                                 experiment_id="t2", hypothesis_ids=["new-risk"])])
+                f.event("result", test_id="t2", criteria_digest=criteria, sample_n=2, metric_value=1,
+                        valid=True, raw_locator="Second observation", rationale="Rule met", evidence_ids=["second"])
+                self.assertEqual("BUILD_READY", f.event("build_ready", **decision).candidates["fixture"]["status"])
+                f.approve("development", c["brief"]["digest"])
+
+    def test_invalidation_changes_current_result_and_preserves_replay_history(self):
+        f = self.started()
+        f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4, experiment_id="t1")])
+        f.result()
+        f.event("invalidate", id="direct", reason="Source withdrawn")
+        original = json.dumps(f.journal)
+        for _ in range(2):
+            run = Run(f.journal)
+            c = run.candidates["fixture"]
+            self.assertEqual("HOLD", run.test_action(c, "t1")["outcome"])
+            self.assertEqual("PASS", next(e["outcome"] for e in run.decision_log if e["type"] == "result"))
+            self.assertEqual(original, json.dumps(f.journal))
+
     def test_pivot_requires_valid_falsification(self):
         f = self.started()
         f.event("evidence", rows=[sample("direct", kind="product_behavior", level=4, experiment_id="t1")])
@@ -396,3 +461,10 @@ class CliTests(unittest.TestCase):
             self.assertEqual(0, cli("apply", "zero", "tests/fixtures/finish-inventory.json").returncode)
             self.assertEqual(2, json.loads(cli("check", "zero").stdout)["events"])
             self.assertIn("최종 후보 0개", cli("report", "zero").stdout)
+            journal = Path(directory) / "zero.json"
+            original = journal.read_bytes()
+            self.assertNotEqual(0, cli("report", "zero", "--output", str(journal)).returncode)
+            self.assertEqual(original, journal.read_bytes())
+            output = Path(directory) / "report.md"
+            self.assertEqual(0, cli("report", "zero", "--output", str(output)).returncode)
+            self.assertIn("최종 후보 0개", output.read_text())
