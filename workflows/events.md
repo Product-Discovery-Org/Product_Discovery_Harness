@@ -12,6 +12,18 @@ python3 scripts/pdh.py export-legacy RUN --output-dir /path/to/legacy-state
 
 사본은 두 조사 우선순위 이벤트만 제외하고 최근 승인·시작·결과를 원래 순서로 보존한다. 원본과 기존 사본을 덮어쓰지 않는다. 이전 형식으로 재생할 수 없는 경우에는 사본을 쓰지 않으므로 현재 일지를 호환 버전에서 계속 사용한다. 사본도 원자료와 동일하게 로컬에 저장하고, 이전 실행 파일의 `--state-dir`에 사본 디렉터리를 지정한다.
 
+### 검증 기준 변경 후 과거 일지 복구
+
+`check`가 과거 이벤트를 거절하면 `recover RUN`으로 첫 실패 번호와 사유, 원래 이벤트 배열을 확인한다. 출력에는 원자료와 승인 참조가 포함되므로 로컬에서 확인한다. 복구 시에는 유지할 마지막 이벤트 번호를 직접 고른다. 예를 들어 19번 개발 준비 판정이 실패했다면 18번까지 복사해 현재 판정을 확인할 수 있다. 실제 실험 결과를 정정해야 한다면 결과 기록 전의 번호를 고른다.
+
+```sh
+python3 scripts/pdh.py recover RUN
+python3 scripts/pdh.py recover RUN --through 18 --output-dir /path/to/recovered-state
+python3 scripts/pdh.py --state-dir /path/to/recovered-state view RUN
+```
+
+번호는 1부터 시작하며 0은 빈 이력이다. CLI는 선택한 구간에서 개발 준비 판정과 개발·배포 승인을 제외하고 현재 규칙으로 다시 재생한다. 성공하면 별도 디렉터리에 새 사본을 만들고 제외된 승인·판정 번호와 구간 뒤의 이벤트 수를 출력한다. 원본에는 실패 뒤의 기록도 남는다. 사본에서 계속하기 전에 이후 근거 무효화, 중단 결정, 추가 가설 등 현재 판단에 필요한 기록을 원본과 대조해 반영한다. 개발 인계에는 재검증과 새 승인이 필요하다.
+
 이벤트 파일은 JSON 객체로 작성한다. `type` 이외의 데이터는 아래 표를 따른다. 후보 이벤트에는 `candidate` ID를 넣는다. `at`은 CLI가 생성한다. `approve` 이벤트는 승인 전용 명령으로 기록한다.
 
 | 이벤트 | 데이터 |
@@ -38,6 +50,13 @@ python3 scripts/pdh.py export-legacy RUN --output-dir /path/to/legacy-state
 | `result` | test_id, criteria_digest, sample_n, metric_value, valid, raw_locator, rationale, evidence_ids. 실제 관찰의 원자료와 관련 가설·고객군을 연결한다. |
 | `validation_decision` | recommendation(HOLD/PIVOT/STOP), rationale. PIVOT/STOP 추천에는 유효한 반증이 필요하다. |
 | `build_ready` | rationale, unresolved_critical_contradictions(빈 배열). 모든 제품 테스트·중요 가설·범위의 검증을 확인한다. |
+
+### 실험 결과와 재검증
+
+- 근거 확인용 카드는 후보가 `PARKED`·`STOP`이거나 조사 우선순위가 `PARK`이면 시작할 수 없다. 기존 승인은 보존한다. 보류 전에 시작한 카드에는 관찰 결과를 기록할 수 있다.
+- 결과에 사용하는 직접 근거는 같은 실험·고객군·가설에 연결해야 한다. 실험 시작일 ≤ 관찰일 ≤ 원자료 확인일 ≤ 결과 기록일 범위에서 판정한다. `problem_behavior`에는 직접 관찰한 E3 우회 행동도 쓸 수 있다. 제품 행동, 결제, 반복 사용 지표는 각각 기존 근거 유형을 요구한다.
+- 결과에 인용한 근거를 무효화하면 현재 카드 판정은 `HOLD`로 돌아간다. 결정 이력에는 결과 기록 당시의 판정이 남는다.
+- 제품 실험이 모두 통과해도 중요 가설 또는 기획 기능이 빠져 있으면 `validation_decision`으로 `HOLD`를 기록할 수 있다. 남은 카드 한도에서 추가 실험을 잠그고 자체 승인과 결과를 기록한다. `BUILD_READY` 뒤 중요 가설이 추가되면 G5·G6가 보류되고, 새 가설까지 검증한 뒤 `build_ready`를 다시 적용한다.
 
 체크 객체는 `status`, `rationale`, `evidence_ids`를 가진다. G3와 Shortlist 키는 `config/policy.json`을 따른다. audit review 키는 original_access, version_recency, independence_duplicates, current_resolution, competitor_job_coverage, demand_scope, score_traceability, counter_evidence_unknowns, access_solo다. PASS에는 실제 원문 Evidence ID가 필요하다.
 

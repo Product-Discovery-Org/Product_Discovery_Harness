@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Repository CLI for the Product Discovery Harness."""
 import argparse
-from copy import deepcopy
 from datetime import datetime, timezone
 from fcntl import flock, LOCK_EX
 import json
@@ -11,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from engine import (CONFIG, FOCUS_CONFIG, LEGACY_SCHEMAS, ROOT, REPORT_FIELDS,
-                    RESEARCH_EVENTS, RESEARCH_EVENT_SCHEMA, Run, competition_queries)
+                    RESEARCH_EVENTS, RESEARCH_EVENT_SCHEMA, ReplayError, Run, competition_queries)
 from evidence import identifier, require, usable
 from market_tree import market_tree
 
@@ -48,6 +47,56 @@ def write(path, content, *, overwrite=True):
             os.link(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def inside_state(path, state_dir):
+    # resolve() follows symlinks, but preserves case aliases on case-insensitive volumes.
+    return any(parent.exists() and parent.samefile(state_dir) for parent in (path, *path.parents))
+
+
+def check_output(path, state_dir, command):
+    protected = {".json", ".lock"}
+    entry = path.parent.resolve() / path.name
+    target = path.resolve()
+    for location in {entry, target}:
+        if inside_state(location, state_dir):
+            require(command == "report" and location.suffix.casefold() not in protected,
+                    "Choose an output path outside the state journals and locks")
+    if target.is_file() and target.stat().st_nlink > 1:
+        require(not any(record.suffix.casefold() in protected and record.is_file() and record.samefile(target)
+                        for record in state_dir.rglob("*")), "Output aliases a state journal or lock")
+
+
+def recover(data, state_dir, output_dir, through):
+    try:
+        Run(data)
+    except ReplayError as error:
+        first_invalid = error.number
+        reason = str(error)
+    else:
+        raise ValueError("Journal replays successfully; no recovery needed")
+
+    if output_dir is None:
+        require(through is None, "--through requires --output-dir")
+        return {"first_invalid_event": first_invalid, "reason": reason, "events": data["events"]}
+
+    require(through is not None and 0 <= through < first_invalid,
+            f"Choose --through between 0 and {first_invalid - 1} (inclusive)")
+    require(not inside_state(output_dir.resolve(), state_dir), "Recover outside the current state directory")
+    events = []
+    withheld = []
+    for number, event in enumerate(data["events"][:through], start=1):
+        if event["type"] == "build_ready" or (event["type"] == "approve" and
+                event["action"] in {"development", "deployment"}):
+            withheld.append(number)
+        else:
+            events.append(event)
+    recovered = {**data, "events": events}
+    Run(recovered)
+    output = output_dir / f"{data['id']}.json"
+    write(output, as_json(recovered), overwrite=False)
+    return {"output": str(output), "through": through, "withheld_events": withheld,
+            "remaining_events": len(data["events"]) - through}
 
 
 def as_json(value):
@@ -255,7 +304,7 @@ def interview_handoff(run, candidate_id, test_id):
     card = test["card"]
     require(card["contact_required"], "Interview handoff requires a card with contact_required=true")
     priority = candidate.get("research_priority", {})
-    if "started_at" not in test and (priority.get("outcome") == "PARK" or candidate["status"] in {"PARKED", "STOP"}):
+    if "started_at" not in test and run.research_paused(candidate):
         reason = candidate["reason"] if candidate["status"] in {"PARKED", "STOP"} else priority["reason"]
         lines = [f"# {candidate['name']} 고객 인터뷰 보류", "", f"- 검증 카드 `{test_id}`",
                  f"- 중단 또는 보류 사유 · {reason}"]
@@ -337,6 +386,10 @@ def main():
     legacy = sub.add_parser("export-legacy", help="Copy a run for a PDH version before schema 1.3")
     legacy.add_argument("run")
     legacy.add_argument("--output-dir", type=Path, required=True)
+    recovery = sub.add_parser("recover", help="Inspect failed replay or copy a verified prefix without build authority")
+    recovery.add_argument("run")
+    recovery.add_argument("--through", type=int, help="Last original event to include (1-based, 0 for none)")
+    recovery.add_argument("--output-dir", type=Path)
     queries = sub.add_parser("queries")
     queries.add_argument("market")
     tree = sub.add_parser("tree", help="Compare separate focus runs in a single market")
@@ -367,12 +420,15 @@ def main():
                               max_web_calls=sum(FOCUS_CONFIG["web_by_phase"].values()))
             else:
                 require(args.market is None, "--market is for focus mode")
-            Run(deepcopy(data))
+            Run(data)
             write(path, as_json(data))
             print(path)
             return
         data = read(path)
         require(data["id"] == args.run, "Run ID does not match journal filename")
+        if args.command == "recover":
+            print(as_json(recover(data, state_dir, args.output_dir, args.through)), end="")
+            return
         if args.command in {"apply", "approve", "resume-focus"}:
             if args.command == "apply":
                 event = read(args.event)
@@ -386,22 +442,21 @@ def main():
             require("at" not in event, "The engine supplies the event timestamp")
             event["at"] = now().isoformat()
             data["events"].append(event)
-            run = Run(deepcopy(data))
+            run = Run(data)
             if data["schema"] != RESEARCH_EVENT_SCHEMA and any(
                     item["type"] in RESEARCH_EVENTS for item in data["events"]):
                 data["schema"] = RESEARCH_EVENT_SCHEMA
             write(path, as_json(data))
             print(as_json(run.next(now())), end="")
             return
-        # Legacy export still needs the events as recorded, before replay mutates their rows.
-        run = Run(deepcopy(data) if args.command == "export-legacy" else data)
+        run = Run(data)
         if args.command == "export-legacy":
             require(not args.output_dir.resolve().is_relative_to(state_dir.resolve()),
                     "Export legacy journals outside the current state directory")
             events = [event for event in data["events"] if event["type"] not in RESEARCH_EVENTS]
             legacy_data = {**data, "schema": LEGACY_SCHEMAS[run.mode], "events": events}
             try:
-                Run(deepcopy(legacy_data))
+                Run(legacy_data)
             except ValueError as error:
                 raise ValueError(f"Legacy replay would fail; continue with the current journal: {error}") from error
             output = args.output_dir / path.name
@@ -430,9 +485,7 @@ def main():
             content = (report(run, args.publish_evidence) if args.command == "report" else
                        interview_handoff(run, args.candidate, args.test))
             if args.output:
-                if args.command == "handoff":
-                    require(not args.output.resolve().is_relative_to(state_dir.resolve()),
-                            "Save the handoff outside the state directory")
+                check_output(args.output, state_dir, args.command)
                 write(args.output, content)
                 print(args.output)
             else:

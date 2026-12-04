@@ -27,3 +27,16 @@ jobs:
             echo 'Local research or founder files are tracked.'
             exit 1
           fi
+
+  verify-macos-journals:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Check journal output aliases and recovery on macOS
+        run: python3 -B -m unittest discover -s tests -p test_journal_recovery.py -v
