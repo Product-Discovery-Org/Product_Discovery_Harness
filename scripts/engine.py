@@ -87,6 +87,12 @@ def checks(items, keys, ledger):
     return all(item["status"] == "PASS" for item in items.values())
 
 
+class ReplayError(Invalid):
+    def __init__(self, number, cause):
+        self.number = number
+        super().__init__(f"Event {number}: {cause}")
+
+
 class Run:
     def __init__(self, data):
         require(identifier(data["id"]), "Invalid run ID")
@@ -123,8 +129,11 @@ class Run:
         self.decision_log = []
         self.first_research_decision = None
         self.last_event = None
-        for event in data["events"]:
-            self.apply(event)
+        for number, event in enumerate(data["events"], start=1):
+            try:
+                self.apply(event)
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ReplayError(number, error) from error
             self.last_event = event
             if self.first_research_decision is None and event["type"] in {
                 "disposition", "research_priority", "validation_lead", "lock_test",
