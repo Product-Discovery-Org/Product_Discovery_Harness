@@ -104,9 +104,7 @@ python3 scripts/dev.py view alert-settings
 
 `checkpoint`에 확인한 결과와 다음 행동을 남기면 새 세션에서 이어갈 수 있습니다. PDH에서 이어가는 작업은 `start --from-discovery RUN CANDIDATE`로 개발 승인된 Brief에 연결합니다. [개발 실행 절차와 재개 예시](workflows/development.md)
 
-## 행사 소개 콘텐츠 제작
-
-공개 행사 공고와 실제 인스타그램 사례를 대조해 장수를 정하고, 이미지·캡션을 검수하는 절차입니다. [행사 캐러셀 제작 절차](workflows/event-carousel.md) · [모닝가든레이브 적용 사례](examples/event-carousel/morning-garden-rave.md)
+UI 변경 검토에는 Codex 프로젝트 에이전트 `ux_reviewer`를 사용할 수 있습니다. 화면이나 URL과 사용자의 과업을 주면 모바일·데스크톱에서 확인한 문제, 근거, 수정 제안과 재검증 기준을 정리합니다. [디자인·UX 검토 절차](workflows/ux-review.md) · [오픈소스 후보 비교](reports/ux-review-open-source.md)
 
 ## 저장소에서 찾을 수 있는 것
 
