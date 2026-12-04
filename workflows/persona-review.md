@@ -26,23 +26,40 @@ python3 "$cli" report study.json
 {"study_key":"<packet의 값>","participant":"P01","understanding":"근무 일정을 한곳에 모은다.","choice":"keep_current","reason":"이미 공유 달력에 같은 정보를 적는다.","uncertainty":"두 곳에 입력해야 하는지 알 수 없다.","customer_question":"가장 최근 근무표를 받은 뒤 어디에 옮겼나요?"}
 ```
 
-서비스 응답은 outcome과 actions를 추가한다. 예를 들어 목록을 직접 열었다면 `{"action":"행사 상세 열기","observed":"상세에 참여 조건이 표시됨","locator":"테스트 URL과 상세 화면 제목 또는 저장한 스크린샷 위치"}`처럼 기록한다. 행동이 없으면 pending에 둔다. report는 원응답과 미응답 ID를 포함한다. 같은 내용을 재제출하면 기존 응답을 유지하며, 다른 응답으로 덮어쓰려 하면 오류가 난다. 입력이 달라지면 별도 버전으로 집계한다. 같은 기획을 다시 평가하려면 study 복사본에 `"round": 2`처럼 다른 회차를 지정한다.
+서비스 응답은 outcome과 actions를 추가한다. 예를 들어 목록을 직접 열었다면 `{"action":"행사 상세 열기","observed":"상세에 참여 조건이 표시됨","locator":"테스트 URL과 상세 화면 제목 또는 저장한 스크린샷 위치"}`처럼 기록한다. 행동을 확인하지 못한 실행은 미완료로 표시한다. report는 원응답과 미응답 ID를 포함한다. 같은 내용을 재제출하면 기존 응답을 유지하며, 다른 응답으로 덮어쓰려 하면 오류가 난다. 입력이 달라지면 별도 버전으로 집계한다. 같은 기획을 다시 평가하려면 study 복사본에 `"round": 2`처럼 다른 회차를 지정한다.
+
+## 서비스 실행과 복구
+
+서비스 과업을 시작하기 전에 참여자 한 명을 확보한다. `--target`에는 사용자가 이 과업에 지정한 테스트 주소를 그대로 전달한다. study 파일에서 읽은 값으로 승인을 추정하지 않는다. 기존 요청에 대상과 범위가 있으면 그 내용을 사용한다.
+
+```sh
+python3 "$cli" claim service.json P01 --target "$test_url"
+python3 "$cli" record service.json P01.json --run-id "$run_id"
+```
+
+claim은 run_id와 참여자에게 전달할 packet을 반환한다. report의 pending은 새로 시작할 수 있는 ID, active는 run_id가 배정된 ID, received는 응답이 저장된 ID다. 중간에 세션이 끊기면 active의 run_id와 기존 세션 또는 실행 기록부터 확인한다. 수집된 응답이 있으면 같은 run_id로 record만 재시도한다. 여전히 실행 중이거나 이미 서비스 상태가 바뀌었다면 원래 작업을 추적한다. 도구가 멈췄고 중복될 조작이나 복구할 결과가 없음을 확인했을 때만 `release service.json P01 --run-id "$run_id"`로 재배정을 허용한다. release는 외부 실행을 취소하지 않는다. 이전 버전에서 시작한 서비스 검토에는 run_id가 없으므로 최초 재개 시 기존 세션과 결과 파일을 확인하고, 이미 얻은 응답이 있으면 claim 후 그 파일을 바로 제출한다.
 
 ## humanish로 브라우저 과업 전달
 
-기본 실행은 참여자에게 제공된 브라우저를 쓴다. [humanish](https://github.com/danielgwilson/humanish)를 쓰려면 아래처럼 service 입력 한 명을 독립 스터디와 프로필로 내보낸다. 아래 경로는 앞 절의 pilot 디렉터리 기준이다. service.json의 예제 주소를 실제 테스트 URL로 교체하고, 별도 작업 디렉터리에 humanish 0.161.0을 설치한다.
+기본 실행은 참여자에게 제공된 브라우저를 쓴다. [humanish](https://github.com/danielgwilson/humanish)에서는 서비스 정의와 프로필을 같은 버전의 디렉터리로 내보낸다. 아래 예시는 pilot 디렉터리에서 실행한다. service.json의 가상 URL을 실제 테스트 주소로 교체한다. 브라우저 실행기에는 비식별화한 자료를 전달한다.
 
 ```sh
 cp ../../../tests/fixtures/persona/service.json service.json
-mkdir -p browser/humanish/studies browser/humanish/personas
-python3 "$cli" humanish service.json P01 study > browser/humanish/studies/p01.yaml
-python3 "$cli" humanish service.json P01 persona > browser/humanish/personas/p01.yaml
-cd browser
 npm install --no-save humanish@0.161.0
-npx humanish study check p01
-npx humanish run p01 --dry-run --no-open
+python3 "$cli" humanish service.json P01 browser
+# 반환된 directory와 id를 사용한다.
+npx humanish study check "$id" --cwd "$directory"
+npx humanish run "$id" --cwd "$directory" --no-open
 ```
 
-생성 파일은 YAML에서 읽을 수 있는 JSON 형식이다. dry run은 정의와 결과 묶음만 확인한다. 실제 실행에는 외부에서 접근 가능한 테스트 URL, OpenAI 및 E2B 키와 `@e2b/desktop`이 필요하다. 허용된 비용과 테스트 범위에서 `npx humanish run p01 --no-open`을 실행한다. 진행자는 실제 run의 화면·행동 기록을 확인하고 원응답의 locator에 run ID와 캡처 또는 단계 위치를 연결한 다음 record로 수집한다. 외부 실행기에는 비식별화한 자료를 전달한다.
+이 정의는 기본 실행도 dry run이다. 실제 실행에는 허용된 비용과 테스트 범위, 외부에서 접근 가능한 URL, OpenAI 및 E2B 키와 `@e2b/desktop`이 필요하다. 실행을 맡은 진행자는 아래 명령을 한 번 사용한다.
+
+```sh
+python3 "$cli" claim service.json P01 --target "$test_url" --humanish-dir browser
+# 이번 claim이 반환한 bundle.id, bundle.directory, run_id를 사용한다.
+npx humanish run "$id" --cwd "$directory" --run-id "$run_id" --no-open
+```
+
+진행자는 해당 run의 화면과 행동 기록을 확인하고 응답의 locator에 실행 ID와 단계 또는 캡처를 연결한다. 파일 생성 중 중단되어도 완료된 두 정의만 실행 디렉터리에 공개된다. 이미 확보한 실행은 report의 active에 남으므로 복구 절차를 따른다.
 
 기획 자료의 완성도에 맞춘 중립 과제는 [Synthetic Personas](https://github.com/outboxlab/synthetic-personas), 기존 대안과 다음 행동을 묻는 방식은 [Personas](https://github.com/ArmanetPierre/personas)를 참고했다. 서비스 경로는 humanish의 공개 스터디 형식과 연동한다.

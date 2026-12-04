@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import tempfile
+import uuid
 from urllib.parse import urlsplit
 
 
@@ -103,55 +105,116 @@ def validate_response(study, response):
     require(set(response) == fields, "응답에 해당 모드가 지원하지 않는 필드가 있습니다")
 
 
-def collect(study, state_dir, response=None):
+def open_state(state_dir):
     state_dir.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(state_dir / "responses.sqlite3")
+    db.execute("CREATE TABLE IF NOT EXISTS responses (study TEXT, participant TEXT, "
+               "body TEXT NOT NULL, PRIMARY KEY (study, participant))")
+    db.execute("CREATE TABLE IF NOT EXISTS service_runs (study TEXT, participant TEXT, "
+               "run_id TEXT NOT NULL, PRIMARY KEY (study, participant))")
+    return db
+
+
+def start_service(db, study, participant, target):
+    require(study["mode"] == "service", "service 모드에서만 실행할 수 있습니다")
+    item = packet(study, participant)
+    require(target == item["url"], "사용자가 지정한 테스트 URL과 study.url이 다릅니다")
+    key = (item["study_key"], participant)
+    run_id = "pdh-" + uuid.uuid4().hex
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        require(not db.execute("SELECT 1 FROM responses WHERE study=? AND participant=?", key).fetchone(),
+                "이미 응답이 기록되었습니다")
+        require(db.execute("INSERT OR IGNORE INTO service_runs VALUES (?, ?, ?)",
+                           (*key, run_id)).rowcount, "이미 실행 중입니다. report에서 run_id를 확인하세요")
+    return {"run_id": run_id, "packet": item}
+
+
+def release(db, key, participant, run_id):
+    with db:
+        deleted = db.execute("DELETE FROM service_runs WHERE study=? AND participant=? AND run_id=?",
+                             (key, participant, run_id))
+        require(deleted.rowcount, "일치하는 진행 중 실행이 없습니다")
+
+
+def collect(db, study, response, run_id):
     key = study_key(study)
-    with sqlite3.connect(state_dir / "responses.sqlite3") as db:
-        db.execute("CREATE TABLE IF NOT EXISTS responses (study TEXT, participant TEXT, "
-                   "body TEXT NOT NULL, PRIMARY KEY (study, participant))")
-        if response is not None:
-            body = json.dumps(response, ensure_ascii=False, sort_keys=True)
-            participant = response["participant"]
-            db.execute("INSERT OR IGNORE INTO responses VALUES (?, ?, ?)", (key, participant, body))
-            saved, = db.execute("SELECT body FROM responses WHERE study=? AND participant=?",
-                                (key, participant)).fetchone()
-            require(body == saved, "이미 다른 응답이 기록되었습니다. 새 검토는 다른 round로 시작하세요")
+    with db:
+        db.execute("BEGIN IMMEDIATE" if response is not None else "BEGIN")
         rows = db.execute("SELECT participant, body FROM responses WHERE study=? ORDER BY participant",
                           (key,)).fetchall()
-    return {pid: json.loads(body) for pid, body in rows}
+        answers = {pid: json.loads(body) for pid, body in rows}
+        active = dict(db.execute("SELECT participant, run_id FROM service_runs WHERE study=?", (key,)))
+        if response is not None:
+            pid = response["participant"]
+            if pid in answers:
+                require(answers[pid] == response, "이미 다른 응답이 기록되었습니다")
+            else:
+                if study["mode"] == "service":
+                    require(pid in active and active[pid] == run_id, "진행 중 실행의 --run-id가 필요합니다")
+                    db.execute("DELETE FROM service_runs WHERE study=? AND participant=?", (key, pid))
+                    del active[pid]
+                db.execute("INSERT INTO responses VALUES (?, ?, ?)",
+                           (key, pid, json.dumps(response, ensure_ascii=False, sort_keys=True)))
+                answers[pid] = response
+    return {"study_key": key, "level": "E0", "synthetic": True, "received": sorted(answers),
+            "active": active, "pending": [p for p in profiles(study) if p not in answers and p not in active],
+            **({"study": study, "responses": answers} if response is None else {})}
 
 
-def humanish(study, participant, definition):
+def export_bundle(study, participant, parent, run_id=None):
     require(study["mode"] == "service", "humanish는 service 모드에서 사용합니다")
     item = packet(study, participant)
-    actor_id = participant.lower()
-    if definition == "persona":
-        return {"schema": "humanish.persona.v1", "id": actor_id, "name": participant,
-                "summary": item["situation"],
-                "background": json.dumps({"observations": item["source_observations"],
-                                          "assumptions": item["assumptions"]}, ensure_ascii=False),
-                "constraints": ["Use disposable data. Stay within the requested task."]}
-    return {"schema": "humanish.study.v3", "id": actor_id, "title": f"PDH {participant}",
-            "route": "computer-use", "mode": "live",
+    # Both definitions refer to this exact revision, even if copied out of the bundle.
+    actor_id = f"{participant.lower()}-{item['study_key']}"
+    persona = {"schema": "humanish.persona.v1", "id": actor_id, "name": participant,
+               "summary": item["situation"],
+               "background": json.dumps({"observations": item["source_observations"],
+                                         "assumptions": item["assumptions"]}, ensure_ascii=False),
+               "constraints": ["Use disposable data. Stay within the requested task."]}
+    spec = {"schema": "humanish.study.v3", "id": actor_id, "title": f"PDH {participant}",
+            "route": "computer-use", "mode": "live" if run_id else "dry-run",
             "subject": {"source": "app-url", "appUrl": study["url"]},
             "actor": {"type": "openai-computer-use", "persona": actor_id, "mission": study["task"]},
             "execution": {"target": "e2b-desktop", "timeoutMs": 120000},
             "policies": {"allowPublicTargets": True}, "defaults": {"open": False}}
+    parent.mkdir(parents=True, exist_ok=True)
+    dest = parent / (run_id or f"preview-{actor_id}")
+    files = {f"humanish/personas/{actor_id}.yaml": persona, f"humanish/studies/{actor_id}.yaml": spec}
+    with tempfile.TemporaryDirectory(dir=parent) as staging:
+        bundle = Path(staging) / "bundle"
+        for name, body in files.items():
+            path = bundle / name
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            bundle.rename(dest)
+        except OSError:
+            # A preview may already exist. Never merge or overwrite another definition.
+            if not dest.is_dir() or any(read_object(dest / name) != body for name, body in files.items()):
+                raise
+    return {"directory": str(dest.resolve()), "id": actor_id, "mode": spec["mode"]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, default=ROOT / "state" / "persona-reviews")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("packet", "record", "report", "humanish"):
+    for name in ("packet", "record", "report", "humanish", "claim", "release"):
         cmd = commands.add_parser(name)
         cmd.add_argument("study", type=Path)
-        if name in ("packet", "humanish"):
+        if name in ("packet", "humanish", "claim", "release"):
             cmd.add_argument("participant")
         if name == "humanish":
-            cmd.add_argument("definition", choices=("study", "persona"))
+            cmd.add_argument("directory", type=Path)
+        if name == "claim":
+            cmd.add_argument("--target", required=True)
+            cmd.add_argument("--humanish-dir", type=Path)
+        if name == "release":
+            cmd.add_argument("--run-id", required=True)
         if name == "record":
             cmd.add_argument("response", type=Path)
+            cmd.add_argument("--run-id")
     args = parser.parse_args()
     try:
         study = read_object(args.study)
@@ -159,17 +222,25 @@ def main():
         if args.command == "packet":
             output = packet(study, args.participant)
         elif args.command == "humanish":
-            output = humanish(study, args.participant, args.definition)
+            output = export_bundle(study, args.participant, args.directory)
         else:
-            response = read_object(args.response) if args.command == "record" else None
-            if response is not None:
-                validate_response(study, response)
-            answers = collect(study, args.state_dir, response)
-            group = profiles(study)
-            output = {"study_key": study_key(study), "level": "E0", "synthetic": True,
-                      "received": list(answers), "pending": [p for p in group if p not in answers]}
-            if args.command == "report":
-                output.update(study=study, responses=answers)
+            db = open_state(args.state_dir)
+            try:
+                if args.command == "claim":
+                    output = start_service(db, study, args.participant, args.target)
+                    if args.humanish_dir:
+                        output["bundle"] = export_bundle(study, args.participant, args.humanish_dir,
+                                                         output["run_id"])
+                elif args.command == "release":
+                    release(db, study_key(study), args.participant, args.run_id)
+                    output = {"released": args.participant}
+                else:
+                    response = read_object(args.response) if args.command == "record" else None
+                    if response is not None:
+                        validate_response(study, response)
+                    output = collect(db, study, response, getattr(args, "run_id", None))
+            finally:
+                db.close()
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.exit(2, f"오류: {exc}\n")
     print(json.dumps(output, ensure_ascii=False, indent=2))
