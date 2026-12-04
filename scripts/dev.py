@@ -73,6 +73,12 @@ def task_summary(task):
     }
 
 
+def task_matches(task, query):
+    fields = [task["id"], task["repo"], task["goal"], *task["acceptance"]]
+    fields.extend(checkpoint["note"] for checkpoint in task["checkpoints"])
+    return any(query in field.casefold() for field in fields)
+
+
 def nonempty(value):
     if not value.strip():
         raise argparse.ArgumentTypeError("Provide non-empty text")
@@ -89,7 +95,9 @@ def main():
     start.add_argument("--goal", type=nonempty, required=True)
     start.add_argument("--acceptance", type=nonempty, action="append", required=True)
     start.add_argument("--from-discovery", nargs=2, metavar=("RUN", "CANDIDATE"))
-    sub.add_parser("list", help="List tasks across repositories")
+    list_tasks = sub.add_parser("list", help="List tasks across repositories")
+    list_tasks.add_argument("--query", type=nonempty,
+                            help="Find text in task IDs, repository paths, goals, acceptance criteria or notes")
     view = sub.add_parser("view", help="Read task history and current Git state")
     view.add_argument("task")
     checkpoint = sub.add_parser("checkpoint", help="Record progress, verification and the next action")
@@ -102,7 +110,12 @@ def main():
     directory = args.state_dir / "development"
 
     if args.command == "list":
-        tasks = [task_summary(read_task(path)) for path in directory.glob("*.json")]
+        query = args.query.casefold() if args.query else None
+        tasks = []
+        for path in directory.glob("*.json"):
+            task = read_task(path)
+            if query is None or task_matches(task, query):
+                tasks.append(task_summary(task))
         print(as_json(sorted(tasks, key=lambda task: task["updated_at"], reverse=True)), end="")
         return
 

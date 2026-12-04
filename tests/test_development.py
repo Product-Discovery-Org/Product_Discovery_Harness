@@ -81,6 +81,30 @@ class DevelopmentTests(unittest.TestCase):
         self.assertIsNone(task["workspace"])
         self.assertIn(str(repo), task["workspace_error"])
 
+    def test_list_query_finds_prior_decisions_across_worktrees(self):
+        first = self.init_repo("events-preview")
+        second = self.init_repo("events-release")
+        self.start("initial-guide", first)
+        self.start("layout-followup", second, "--acceptance", "Keep 안내 visible")
+        self.cli("checkpoint", "initial-guide", "--note", "안내 위치는 홈 본문",
+                 "--next", "Check mobile")
+        self.cli("checkpoint", "initial-guide", "--status", "complete", "--note", "Verified",
+                 "--verification", "Mobile confirmed")
+        second.rename(self.root / "moved")
+
+        for query, expected in (
+            ("  EVENTS-  ", ["initial-guide", "layout-followup"]),
+            ("안내", ["initial-guide", "layout-followup"]),
+            ("LAYOUT", ["layout-followup"]),
+            ("Add Settings", ["initial-guide", "layout-followup"]),
+            ("missing", []),
+        ):
+            with self.subTest(query=query):
+                results = self.cli("list", "--query", query)
+                self.assertEqual(expected, [task["id"] for task in results])
+                self.assertTrue(all("checkpoints" not in task for task in results))
+        self.cli("list", "--query", "  ", error="Provide non-empty text")
+
     def test_discovery_handoff_requires_approved_build_ready_brief(self):
         repo = self.init_repo("project")
         self.state.mkdir()
