@@ -1,0 +1,9 @@
+{
+  "mode": "service",
+  "brief": "행사 정보를 살펴보고 참여 조건을 확인하는 초기 서비스.",
+  "url": "https://events.example.invalid/",
+  "task": "이번 주말에 처음 가볼 만한 행사를 찾아 참여 조건을 확인하세요.",
+  "personas": [
+    {"situation": "주말 행사에 처음 참여한다.", "source_ids": [], "assumptions": ["신청 조건을 미리 알고 싶다."]}
+  ]
+}
